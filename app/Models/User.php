@@ -4,6 +4,7 @@ namespace App\Models;
 
 // use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Database\Factories\UserFactory;
+use App\Support\AcademicYear;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
@@ -26,6 +27,7 @@ class User extends Authenticatable
         'password',
         'role',
         'class_name',
+        'admission_year',
         'first_login_at',
     ];
 
@@ -49,8 +51,21 @@ class User extends Authenticatable
         return [
             'email_verified_at' => 'datetime',
             'first_login_at' => 'datetime',
+            'admission_year' => 'integer',
             'password' => 'hashed',
         ];
+    }
+
+    public function getClassLabelAttribute(): string
+    {
+        $name = trim((string) $this->class_name);
+
+        return $name === '' ? '-' : $name.($this->admission_year_label !== null ? ' '.$this->admission_year_label : '');
+    }
+
+    public function getAdmissionYearLabelAttribute(): ?string
+    {
+        return AcademicYear::label($this->admission_year);
     }
 
     public function attempts()

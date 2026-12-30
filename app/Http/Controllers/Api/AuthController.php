@@ -28,6 +28,10 @@ class AuthController extends Controller
             ]);
         }
 
+        if ($user->role === 'student' && config('exam_access.student_login_closed')) {
+            return response()->json(['message' => config('exam_access.student_login_message')], 403);
+        }
+
         Auth::login($user);
         if ($request->hasSession()) {
             $request->session()->regenerate();

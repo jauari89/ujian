@@ -11,6 +11,9 @@ use App\Models\ExamPackage;
 use App\Models\GradeScale;
 use App\Models\Question;
 use App\Models\User;
+use App\Support\StudentInput;
+use App\Support\ExamRandomizer;
+use App\Support\AcademicYear;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -54,7 +57,8 @@ class AdminController extends Controller
             'questions.*.option_b' => ['nullable', 'string'],
             'questions.*.option_c' => ['nullable', 'string'],
             'questions.*.option_d' => ['nullable', 'string'],
-            'questions.*.correct_option' => ['nullable', Rule::in(['a', 'b', 'c', 'd'])],
+            'questions.*.option_e' => ['nullable', 'string'],
+            'questions.*.correct_option' => ['nullable', Rule::in(['a', 'b', 'c', 'd', 'e'])],
             'questions.*.correct_options' => ['nullable', 'array'],
             'questions.*.correct_options.a' => ['nullable', 'boolean'],
             'questions.*.correct_options.b' => ['nullable', 'boolean'],
@@ -120,13 +124,15 @@ class AdminController extends Controller
                 ->whereHas('answers', fn ($answers) => $answers
                     ->whereHas('question', fn ($question) => $question->whereIn('question_type', ['file_upload', 'hots'])))
                 ->with([
+                    'latestLocation',
+                    'latestLocatedPoint',
                     'user:id,nrp,name,email,class_name',
                     'exam:id,course_id,title',
                     'exam.course:id,name,slug',
                     'package:id,name,code',
                     'answers' => fn ($answers) => $answers
                         ->whereHas('question', fn ($question) => $question->whereIn('question_type', ['file_upload', 'hots']))
-                        ->with('question:id,question_type,question_text,week'),
+                        ->with('question:id,question_type,question_text,week,image_url'),
                 ])
                 ->latest('id')
                 ->paginate(300),
@@ -144,10 +150,19 @@ class AdminController extends Controller
             'exam:id,title',
             'answers' => fn ($answers) => $answers
                 ->whereHas('question', fn ($question) => $question->where('question_type', 'file_upload'))
-                ->with('question:id,question_type,question_text,week'),
+                ->with('question:id,question_type,question_text,week,image_url'),
         ]);
 
         return response()->json(['attempt' => $attempt]);
+    }
+
+    public function attemptLocations(Attempt $attempt)
+    {
+        return response()->json([
+            'attempt_id' => $attempt->id,
+            'location' => $attempt->locationSummary(),
+            'locations' => $attempt->locations()->latest('id')->limit(500)->get(),
+        ]);
     }
 
     public function downloadAnswerFile(AttemptAnswer $answer)
@@ -227,12 +242,14 @@ class AdminController extends Controller
         return response()->json([
             'exams' => Exam::with('course:id,name,slug')
                 ->withCount(['questions', 'attempts'])
-                ->orderBy('title')
+                ->orderByDesc('created_at')
+                ->orderByDesc('id')
                 ->get()
                 ->map(fn (Exam $exam) => $this->examPayload($exam))
                 ->values(),
             'courses' => Course::where('is_active', true)->orderBy('name')->get(['id', 'name', 'slug']),
             'classes' => $this->classOptions(),
+            'class_labels' => $this->classLabels(),
         ]);
     }
 
@@ -240,20 +257,23 @@ class AdminController extends Controller
     {
         $data = $this->examData($request);
         $selection = $this->questionSelectionData($request, $data);
+        $data['randomize_per_student'] = $request->boolean('randomize_per_student') && array_sum($selection) > 0;
+        $data['question_selection'] = $data['randomize_per_student'] ? $selection : null;
+        $sourceExamId = $request->integer('source_exam_id') ?: null;
 
         $copiedCount = 0;
-        $exam = DB::transaction(function () use ($data, $selection, &$copiedCount) {
+        $exam = DB::transaction(function () use ($data, $selection, $sourceExamId, &$copiedCount) {
             $exam = Exam::create($data);
-            $copiedCount = $this->copyQuestionsFromBank($exam, $selection);
+            $copiedCount = $this->copyQuestionsFromBank($exam, $selection, $sourceExamId);
             ExamPackage::ensureDefaultPackagesForExam($exam);
 
             return $exam;
         });
 
         return response()->json([
-            'message' => $copiedCount > 0
-                ? "Ujian berhasil dibuat dengan {$copiedCount} soal dari bank."
-                : 'Ujian berhasil dibuat.',
+            'message' => $exam->randomize_per_student
+                ? 'Ujian berhasil dibuat: '.array_sum($selection)." soal per mahasiswa dari {$copiedCount} soal kumpulan."
+                : ($copiedCount > 0 ? "Ujian berhasil dibuat dengan {$copiedCount} soal dari bank." : 'Ujian berhasil dibuat.'),
             'exam' => $this->examPayload($exam->fresh(['course'])->loadCount(['questions', 'attempts'])),
         ], 201);
     }
@@ -333,6 +353,7 @@ class AdminController extends Controller
                 'courses' => Course::orderBy('name')->get(['id', 'name', 'slug']),
                 'exams' => Exam::with('course:id,name,slug')->orderBy('title')->get(['id', 'course_id', 'title']),
                 'classes' => $this->classOptions(),
+                'class_labels' => $this->classLabels(),
             ],
             'summary' => [
                 'eligible_students' => $eligibleStudents,
@@ -359,6 +380,9 @@ class AdminController extends Controller
                     'nrp' => $attempt->user?->nrp,
                     'name' => $attempt->user?->name,
                     'class_name' => $attempt->user?->class_name,
+                    'admission_year' => $attempt->user?->admission_year,
+                    'admission_year_label' => $attempt->user?->admission_year_label,
+                    'class_label' => $attempt->user?->class_label,
                 ],
                 'course' => $attempt->exam?->course?->name,
                 'exam' => $attempt->exam?->title,
@@ -374,6 +398,7 @@ class AdminController extends Controller
                 'proctor_violation' => $attempt->proctor_violation,
                 'started_at' => $attempt->started_at,
                 'submitted_at' => $attempt->submitted_at,
+                'location' => $attempt->locationSummary(),
             ])->values(),
             'question_analysis_exam' => $reportExam?->load('course:id,name,slug'),
             'question_analysis' => $questionAnalysis,
@@ -382,6 +407,9 @@ class AdminController extends Controller
                 'nrp' => $student->nrp,
                 'name' => $student->name,
                 'class_name' => $student->class_name,
+                'admission_year' => $student->admission_year,
+                'admission_year_label' => $student->admission_year_label,
+                'class_label' => $student->class_label,
                 'first_login_at' => $student->first_login_at,
                 'has_logged_in' => $student->first_login_at !== null,
             ])->values(),
@@ -440,7 +468,7 @@ class AdminController extends Controller
             ['Diekspor pada', now()->format('d-m-Y H:i').' WIB'],
             ['Mata kuliah', $courseName ?? 'Semua mata kuliah'],
             ['Ujian', $examTitle ?? 'Semua ujian'],
-            ['Kelas', ($filters['class_name'] ?? null) ?: 'Semua kelas'],
+            ['Kelas', $this->classLabels()->get($filters['class_name'] ?? '') ?? (($filters['class_name'] ?? null) ?: 'Semua kelas')],
             [''],
             ['Mahasiswa terdaftar', $eligibleStudents],
             ['Total attempt', $attempts->count()],
@@ -474,12 +502,13 @@ class AdminController extends Controller
         // Sheet Hasil Mahasiswa (kolom sama dengan tabel di halaman Report)
         $resultRows = $attempts->values()->map(function (Attempt $attempt, int $index) {
             $scores = $this->categoryScores($attempt);
+            $location = $attempt->locationSummary();
 
             return [
                 $index + 1,
                 $attempt->user?->name,
                 $attempt->user?->nrp,
-                $attempt->user?->class_name,
+                $attempt->user?->class_label,
                 $attempt->exam?->course?->name,
                 $attempt->exam?->title,
                 $attempt->package?->code,
@@ -495,11 +524,16 @@ class AdminController extends Controller
                 $attempt->letter_grade,
                 $attempt->proctor_warnings,
                 $attempt->proctor_violation ? 'Ya' : '',
+                $location['status'],
+                $location['latitude'],
+                $location['longitude'],
+                $location['accuracy_m'],
+                $location['coordinates_recorded_at']?->format('d-m-Y H:i:s'),
             ];
         })->all();
         $writeTable(
             $spreadsheet->createSheet()->setTitle('Hasil Mahasiswa'),
-            ['No', 'Nama', 'NRP', 'Kelas', 'Mata Kuliah', 'Ujian', 'Paket', 'Pola', 'Status', 'Waktu Mulai', 'Waktu Selesai', 'Skor', 'ABCD (%)', 'T-F (%)', 'HOTS-Tugas (%)', 'Nilai (%)', 'Grade', 'Warning', 'Proctor'],
+            ['No', 'Nama', 'NRP', 'Kelas', 'Mata Kuliah', 'Ujian', 'Paket', 'Pola', 'Status', 'Waktu Mulai', 'Waktu Selesai', 'Skor', 'Pilihan Ganda (%)', 'T-F (%)', 'HOTS-Tugas (%)', 'Nilai (%)', 'Grade', 'Warning', 'Proctor', 'Status Lokasi', 'Latitude', 'Longitude', 'Akurasi (m)', 'Waktu Koordinat'],
             $resultRows
         );
 
@@ -529,7 +563,7 @@ class AdminController extends Controller
             $index + 1,
             $student->nrp,
             $student->name,
-            $student->class_name,
+            $student->class_label,
             $student->first_login_at !== null ? 'Ya' : 'Belum',
         ])->all();
         $writeTable(
@@ -560,11 +594,13 @@ class AdminController extends Controller
     private function reportAttempts(array $filters)
     {
         return Attempt::with([
-            'user:id,nrp,name,email,class_name',
+            'latestLocation',
+            'latestLocatedPoint',
+            'user:id,nrp,name,email,class_name,admission_year',
             'exam:id,course_id,title',
             'exam.course:id,name,slug',
             'package:id,name,code',
-            'answers.question:id,question_type',
+            'answers.question:id,question_type,option_a,option_b,option_c,option_d',
         ])
             ->when($filters['exam_id'] ?? null, fn ($query, $examId) => $query->where('exam_id', $examId))
             ->when($filters['course_id'] ?? null, fn ($query, $courseId) => $query->whereHas('exam', fn ($exam) => $exam->where('course_id', $courseId)))
@@ -582,7 +618,7 @@ class AdminController extends Controller
             ->whereNotIn('id', $attempts->pluck('user_id')->unique()->all())
             ->orderBy('class_name')
             ->orderBy('name')
-            ->get(['id', 'nrp', 'name', 'class_name', 'first_login_at']);
+            ->get(['id', 'nrp', 'name', 'class_name', 'admission_year', 'first_login_at']);
     }
 
     public function courses()
@@ -608,14 +644,17 @@ class AdminController extends Controller
             ->orderByRaw('class_name is null')
             ->orderBy('class_name')
             ->orderBy('nrp')
-            ->get(['id', 'nrp', 'name', 'email', 'class_name', 'created_at']);
+            ->get(['id', 'nrp', 'name', 'email', 'class_name', 'admission_year', 'created_at']);
         $classes = $students
-            ->groupBy(fn (User $student) => $student->class_name ?: 'Belum ada kelas')
-            ->map(fn ($items, $name) => [
-                'name' => $name,
+            ->groupBy(fn (User $student) => json_encode([$student->class_name, $student->admission_year]))
+            ->map(fn ($items) => [
+                'name' => $items->first()->class_name ?: 'Belum ada kelas',
+                'admission_year' => $items->first()->admission_year,
+                'admission_year_label' => $items->first()->admission_year_label,
+                'label' => $items->first()->class_label === '-' ? 'Belum ada kelas' : $items->first()->class_label,
                 'student_count' => $items->count(),
             ])
-            ->sortBy('name')
+            ->sortBy('label')
             ->values();
 
         return response()->json([
@@ -647,6 +686,9 @@ class AdminController extends Controller
                 'name' => $student->name,
                 'email' => $student->email,
                 'class_name' => $student->class_name,
+                'admission_year' => $student->admission_year,
+                'admission_year_label' => $student->admission_year_label,
+                'class_label' => $student->class_label,
                 'created_at' => $student->created_at,
             ])->values(),
         ]);
@@ -659,23 +701,19 @@ class AdminController extends Controller
             ->orderByRaw('class_name is null')
             ->orderBy('class_name')
             ->orderBy('nrp')
-            ->get(['id', 'nrp', 'name', 'email', 'class_name', 'first_login_at', 'created_at']);
+            ->get(['id', 'nrp', 'name', 'email', 'class_name', 'admission_year', 'first_login_at', 'created_at', 'updated_at']);
 
         return response()->json([
             'students' => $students->map(fn (User $student) => $this->studentPayload($student))->values(),
             'classes' => $this->classOptions(),
+            'class_labels' => $this->classLabels(),
         ]);
     }
 
     public function storeStudent(Request $request)
     {
-        $data = $request->validate([
-            'nrp' => ['required', 'string', 'max:10', 'unique:users,nrp'],
-            'name' => ['required', 'string', 'max:255'],
-            'email' => ['nullable', 'email', 'max:255', 'unique:users,email'],
-            'class_name' => ['nullable', 'string', 'max:100'],
-            'password' => ['nullable', 'string', 'min:6', 'max:255'],
-        ]);
+        $request->merge(StudentInput::normalize($request->only('nrp', 'name', 'email', 'class_name', 'admission_year')));
+        $data = $request->validate(StudentInput::rules(), StudentInput::messages());
 
         // password di-cast 'hashed' di model, jadi assign nilai mentah.
         // Default password = NRP (konvensi aplikasi).
@@ -684,6 +722,7 @@ class AdminController extends Controller
             'name' => $data['name'],
             'email' => $data['email'] ?? null,
             'class_name' => $data['class_name'] ?? null,
+            'admission_year' => $data['admission_year'] ?? null,
             'role' => 'student',
             'password' => $data['password'] ?? $data['nrp'],
         ]);
@@ -698,13 +737,11 @@ class AdminController extends Controller
     {
         $this->ensureStudent($student);
 
-        $data = $request->validate([
-            'nrp' => ['required', 'string', 'max:10', Rule::unique('users', 'nrp')->ignore($student->id)],
-            'name' => ['required', 'string', 'max:255'],
-            'email' => ['nullable', 'email', 'max:255', Rule::unique('users', 'email')->ignore($student->id)],
-            'class_name' => ['nullable', 'string', 'max:100'],
-            'password' => ['nullable', 'string', 'min:6', 'max:255'],
-        ]);
+        $request->merge(StudentInput::normalize($request->only('nrp', 'name', 'email', 'class_name', 'admission_year')));
+        $data = $request->validate([...StudentInput::rules($student->id), 'version' => ['sometimes', 'nullable', 'string']], StudentInput::messages());
+        if (array_key_exists('version', $data) && $data['version'] !== StudentInput::version($student)) {
+            throw ValidationException::withMessages(['student' => 'Data mahasiswa berubah. Muat ulang sebelum menyimpan.']);
+        }
 
         $student->fill([
             'nrp' => $data['nrp'],
@@ -712,6 +749,10 @@ class AdminController extends Controller
             'email' => $data['email'] ?? null,
             'class_name' => $data['class_name'] ?? null,
         ]);
+
+        if (array_key_exists('admission_year', $data)) {
+            $student->admission_year = $data['admission_year'];
+        }
 
         // Password hanya diubah bila admin mengisi field-nya (kosong = tetap).
         if (! empty($data['password'])) {
@@ -758,8 +799,13 @@ class AdminController extends Controller
             'name' => $student->name,
             'email' => $student->email,
             'class_name' => $student->class_name,
+            'admission_year' => $student->admission_year,
+            'admission_year_label' => $student->admission_year_label,
+            'class_label' => $student->class_label,
             'attempts_count' => $student->attempts_count ?? $student->attempts()->count(),
             'has_logged_in' => $student->first_login_at !== null,
+            'updated_at' => $student->updated_at?->toISOString(),
+            'version' => StudentInput::version($student),
         ];
     }
 
@@ -915,7 +961,8 @@ class AdminController extends Controller
             'option_b' => ['nullable', 'string'],
             'option_c' => ['nullable', 'string'],
             'option_d' => ['nullable', 'string'],
-            'correct_option' => ['nullable', Rule::in(['a', 'b', 'c', 'd'])],
+            'option_e' => ['nullable', 'string'],
+            'correct_option' => ['nullable', Rule::in(['a', 'b', 'c', 'd', 'e'])],
             'correct_options' => ['nullable', 'array'],
             'correct_options.a' => ['nullable', 'boolean'],
             'correct_options.b' => ['nullable', 'boolean'],
@@ -946,6 +993,7 @@ class AdminController extends Controller
             'duration_minutes' => ['required', 'integer', 'min:1', 'max:300'],
             'is_active' => ['required', 'boolean'],
             'weighted_scoring' => ['nullable', 'boolean'],
+            'shuffle_choice_options' => ['nullable', 'boolean'],
             'opens_at' => ['nullable', 'date'],
             'closes_at' => ['nullable', 'date', 'after_or_equal:opens_at'],
         ]);
@@ -954,6 +1002,7 @@ class AdminController extends Controller
         $data['title'] = $data['title'] ?? $exam?->title;
         $data['class_name'] = $this->normalizeClassName($data['class_name'] ?? $exam?->class_name);
         $data['weighted_scoring'] = $request->boolean('weighted_scoring', (bool) ($exam?->weighted_scoring ?? false));
+        $data['shuffle_choice_options'] = $request->boolean('shuffle_choice_options', (bool) ($exam?->shuffle_choice_options ?? false));
 
         return $data;
     }
@@ -964,6 +1013,8 @@ class AdminController extends Controller
             'multiple_choice_count' => ['nullable', 'integer', 'min:0', 'max:500'],
             'true_false_count' => ['nullable', 'integer', 'min:0', 'max:500'],
             'hots_count' => ['nullable', 'integer', 'min:0', 'max:500'],
+            'randomize_per_student' => ['nullable', 'boolean'],
+            'source_exam_id' => ['nullable', 'integer', Rule::exists('exams', 'id')->where('course_id', $examData['course_id'])],
         ]);
 
         $selection = [
@@ -977,9 +1028,12 @@ class AdminController extends Controller
                 continue;
             }
 
-            $available = $this->bankQuestionQuery($examData['course_id'], $examData['class_name'], $type)->count();
+            $pool = $this->bankQuestionQuery($examData['course_id'], $examData['class_name'], $type, $request->integer('source_exam_id') ?: null);
+            $available = $request->boolean('randomize_per_student')
+                ? $pool->orderByDesc('id')->get()->unique(fn ($q) => ExamRandomizer::questionFingerprint($q))->count()
+                : $pool->count();
             if ($available < $count) {
-                $label = ['true_false' => 'T/F', 'hots' => 'HOTS'][$type] ?? 'ABCD';
+                $label = ['true_false' => 'T/F', 'hots' => 'HOTS'][$type] ?? 'Pilihan Ganda';
                 throw ValidationException::withMessages([
                     "{$type}_count" => "Bank soal {$label} hanya tersedia {$available}, tidak cukup untuk mengambil {$count} soal.",
                 ]);
@@ -989,7 +1043,7 @@ class AdminController extends Controller
         return $selection;
     }
 
-    private function copyQuestionsFromBank(Exam $exam, array $selection): int
+    private function copyQuestionsFromBank(Exam $exam, array $selection, ?int $sourceExamId = null): int
     {
         $copied = 0;
 
@@ -998,10 +1052,10 @@ class AdminController extends Controller
                 continue;
             }
 
-            $sourceQuestions = $this->bankQuestionQuery($exam->course_id, $exam->class_name, $type)
-                ->inRandomOrder()
-                ->limit($count)
-                ->get();
+            $query = $this->bankQuestionQuery($exam->course_id, $exam->class_name, $type, $sourceExamId);
+            $sourceQuestions = $exam->randomize_per_student
+                ? $query->orderByDesc('id')->get()->unique(fn ($q) => ExamRandomizer::questionFingerprint($q))
+                : $query->inRandomOrder()->limit($count)->get();
 
             foreach ($sourceQuestions as $sourceQuestion) {
                 $exam->questions()->create([
@@ -1015,6 +1069,7 @@ class AdminController extends Controller
                     'option_b' => $sourceQuestion->option_b,
                     'option_c' => $sourceQuestion->option_c,
                     'option_d' => $sourceQuestion->option_d,
+                    'option_e' => $sourceQuestion->option_e,
                     'correct_option' => $sourceQuestion->correct_option,
                     'correct_options' => $sourceQuestion->correct_options,
                     'explanation' => $sourceQuestion->explanation,
@@ -1026,10 +1081,11 @@ class AdminController extends Controller
         return $copied;
     }
 
-    private function bankQuestionQuery(int $courseId, ?string $className, string $type)
+    private function bankQuestionQuery(int $courseId, ?string $className, string $type, ?int $sourceExamId = null)
     {
         return Question::query()
             ->where('question_type', $type)
+            ->when($sourceExamId, fn ($query) => $query->where('exam_id', $sourceExamId))
             ->whereHas('exam', fn ($exam) => $exam->where('course_id', $courseId))
             ->where(fn ($questions) => $questions
                 ->whereNull('class_name')
@@ -1051,6 +1107,7 @@ class AdminController extends Controller
             'option_b' => $question->option_b,
             'option_c' => $question->option_c,
             'option_d' => $question->option_d,
+            'option_e' => $question->option_e,
             'correct_option' => $question->correct_option,
             'correct_options' => $this->normalizeBooleanOptions($question->correct_options ?? []),
             'explanation' => $question->explanation,
@@ -1061,10 +1118,8 @@ class AdminController extends Controller
     {
         $type = $data['question_type'] ?? 'multiple_choice';
         if ($type === 'true_false') {
-            foreach (['option_a', 'option_b', 'option_c', 'option_d'] as $field) {
-                if (empty($data[$field])) {
-                    throw ValidationException::withMessages([$field => 'Pernyataan T/F wajib diisi.']);
-                }
+            if (trim((string) ($data['option_a'] ?? '')) === '') {
+                throw ValidationException::withMessages(['option_a' => 'Sedikitnya satu pernyataan T/F wajib diisi.']);
             }
 
             return [
@@ -1074,10 +1129,11 @@ class AdminController extends Controller
                 'level' => $data['level'] ?? null,
                 'question_text' => $data['question_text'],
                 'image_url' => $data['image_url'] ?? null,
-                'option_a' => $data['option_a'],
-                'option_b' => $data['option_b'],
-                'option_c' => $data['option_c'],
-                'option_d' => $data['option_d'],
+                'option_a' => $data['option_a'] ?? '',
+                'option_b' => $data['option_b'] ?? '',
+                'option_c' => $data['option_c'] ?? '',
+                'option_d' => $data['option_d'] ?? '',
+                'option_e' => null,
                 'correct_option' => $data['correct_option'] ?? 'a',
                 'correct_options' => $this->normalizeBooleanOptions($data['correct_options'] ?? []),
                 'explanation' => $data['explanation'] ?? null,
@@ -1096,6 +1152,7 @@ class AdminController extends Controller
                 'option_b' => $data['option_b'] ?? '-',
                 'option_c' => $data['option_c'] ?? '-',
                 'option_d' => $data['option_d'] ?? '-',
+                'option_e' => null,
                 'correct_option' => $data['correct_option'] ?? 'a',
                 'correct_options' => null,
                 'explanation' => $data['explanation'] ?? null,
@@ -1114,6 +1171,7 @@ class AdminController extends Controller
                 'option_b' => $data['option_b'] ?? 'Jelaskan alur kerja.',
                 'option_c' => $data['option_c'] ?? 'Analisis keterkaitan antarbagian.',
                 'option_d' => $data['option_d'] ?? 'Berikan kesimpulan teknis.',
+                'option_e' => null,
                 'correct_option' => $data['correct_option'] ?? 'a',
                 'correct_options' => null,
                 'explanation' => $data['explanation'] ?? null,
@@ -1122,12 +1180,16 @@ class AdminController extends Controller
 
         foreach (['option_a', 'option_b', 'option_c', 'option_d'] as $field) {
             if (empty($data[$field])) {
-                throw ValidationException::withMessages([$field => 'Opsi ABCD wajib diisi.']);
+                throw ValidationException::withMessages([$field => 'Opsi A–D wajib diisi.']);
             }
         }
 
+        if (($data['correct_option'] ?? null) === 'e' && trim((string) ($data['option_e'] ?? '')) === '') {
+            throw ValidationException::withMessages(['option_e' => 'Opsi E wajib diisi jika kunci E dipilih.']);
+        }
+
         if (empty($data['correct_option'])) {
-            throw ValidationException::withMessages(['correct_option' => 'Kunci ABCD wajib diisi.']);
+            throw ValidationException::withMessages(['correct_option' => 'Kunci pilihan ganda wajib diisi.']);
         }
 
         return [
@@ -1141,6 +1203,7 @@ class AdminController extends Controller
             'option_b' => $data['option_b'],
             'option_c' => $data['option_c'],
             'option_d' => $data['option_d'],
+            'option_e' => trim((string) ($data['option_e'] ?? '')) !== '' ? $data['option_e'] : null,
             'correct_option' => $data['correct_option'],
             'correct_options' => null,
             'explanation' => $data['explanation'] ?? null,
@@ -1187,7 +1250,11 @@ class AdminController extends Controller
         if ($questionType === 'true_false') {
             $selected = $answer->selected_options ?? [];
 
-            foreach (['a', 'b', 'c', 'd'] as $key) {
+            $keys = array_slice(['a', 'b', 'c', 'd'], 0, count($answer->question->trueFalseOptionKeys()));
+            if (! $keys) {
+                return false;
+            }
+            foreach ($keys as $key) {
                 if (! array_key_exists($key, $selected) || $selected[$key] === null) {
                     return false;
                 }
@@ -1210,6 +1277,12 @@ class AdminController extends Controller
             'duration_minutes' => $exam->duration_minutes,
             'is_active' => $exam->is_active,
             'weighted_scoring' => (bool) $exam->weighted_scoring,
+            'randomize_per_student' => (bool) $exam->randomize_per_student,
+            'question_selection' => $exam->question_selection,
+            'shuffle_choice_options' => (bool) $exam->shuffle_choice_options,
+            'questions_per_student' => $exam->randomize_per_student && is_array($exam->question_selection)
+                ? array_sum($exam->question_selection)
+                : ($exam->questions_count ?? $exam->questions()->count()),
             'opens_at' => $exam->opens_at,
             'closes_at' => $exam->closes_at,
             'is_open_now' => $exam->isOpenNow(),
@@ -1238,7 +1311,7 @@ class AdminController extends Controller
     private function categoryScores(Attempt $attempt): array
     {
         $categories = [
-            'multiple_choice' => ['label' => 'ABCD', 'earned' => 0.0, 'total' => 0, 'pending' => 0],
+            'multiple_choice' => ['label' => 'Pilihan Ganda', 'earned' => 0.0, 'total' => 0, 'pending' => 0],
             'true_false' => ['label' => 'T/F', 'earned' => 0.0, 'total' => 0, 'pending' => 0],
             'hots' => ['label' => 'HOTS', 'earned' => 0.0, 'total' => 0, 'pending' => 0],
             'file_upload' => ['label' => 'Tugas', 'earned' => 0.0, 'total' => 0, 'pending' => 0],
@@ -1276,7 +1349,7 @@ class AdminController extends Controller
 
         $scores = collect($categories)->map($format)->all();
 
-        $scores['auto'] = $this->mergeCategoryScores('ABCD + T/F', [
+        $scores['auto'] = $this->mergeCategoryScores('Pilihan Ganda + T/F', [
             $categories['multiple_choice'],
             $categories['true_false'],
         ]);
@@ -1333,7 +1406,7 @@ class AdminController extends Controller
 
         $answers = AttemptAnswer::whereIn('attempt_id', $attemptIds)
             ->whereIn('question_id', $questionQuery()->pluck('id'))
-            ->with('question:id,question_type')
+            ->with('question:id,question_type,option_a,option_b,option_c,option_d')
             ->get()
             ->groupBy('question_id');
 
@@ -1389,6 +1462,19 @@ class AdminController extends Controller
             ->unique()
             ->sort()
             ->values();
+    }
+
+    private function classLabels()
+    {
+        return User::where('role', 'student')
+            ->whereNotNull('class_name')
+            ->get(['class_name', 'admission_year'])
+            ->groupBy('class_name')
+            ->map(function ($students, $name) {
+                $years = $students->pluck('admission_year')->filter(fn ($year) => $year !== null)->unique()->sort()->values();
+
+                return $name.($years->isNotEmpty() ? ' '.$years->map(fn ($year) => AcademicYear::label((int) $year))->implode(', ') : '');
+            });
     }
 
     private function resolveCourse(?int $courseId, ?string $courseName, string $examTitle): ?Course

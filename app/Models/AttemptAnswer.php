@@ -11,6 +11,7 @@ class AttemptAnswer extends Model
         'question_id',
         'display_order',
         'selected_option',
+        'option_order',
         'selected_options',
         'essay_answer',
         'file_path',
@@ -23,11 +24,14 @@ class AttemptAnswer extends Model
         'answered_at',
     ];
 
+    protected $hidden = ['option_order'];
+
     protected function casts(): array
     {
         return [
             'is_correct' => 'boolean',
             'selected_options' => 'array',
+            'option_order' => 'array',
             'answered_at' => 'datetime',
             'graded_at' => 'datetime',
             'manual_score' => 'float',

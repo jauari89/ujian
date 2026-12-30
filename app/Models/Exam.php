@@ -6,12 +6,15 @@ use Illuminate\Database\Eloquent\Model;
 
 class Exam extends Model
 {
-    protected $fillable = ['course_id', 'class_name', 'title', 'duration_minutes', 'is_active', 'weighted_scoring', 'opens_at', 'closes_at'];
+    protected $fillable = ['course_id', 'class_name', 'title', 'duration_minutes', 'is_active', 'weighted_scoring', 'opens_at', 'closes_at', 'randomize_per_student', 'question_selection', 'shuffle_choice_options'];
 
     protected function casts(): array
     {
         return [
             'is_active' => 'boolean',
+            'randomize_per_student' => 'boolean',
+            'question_selection' => 'array',
+            'shuffle_choice_options' => 'boolean',
             'weighted_scoring' => 'boolean',
             'duration_minutes' => 'integer',
             'opens_at' => 'datetime',

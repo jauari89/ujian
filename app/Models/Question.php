@@ -18,6 +18,7 @@ class Question extends Model
         'option_b',
         'option_c',
         'option_d',
+        'option_e',
         'correct_option',
         'correct_options',
         'explanation',
@@ -31,6 +32,20 @@ class Question extends Model
             'week' => 'integer',
             'correct_options' => 'array',
         ];
+    }
+
+    /** @return list<string> */
+    public function trueFalseOptionKeys(): array
+    {
+        return array_values(array_filter(['a', 'b', 'c', 'd'],
+            fn (string $key) => trim((string) $this->{'option_'.$key}) !== ''));
+    }
+
+    /** @return list<string> */
+    public function multipleChoiceOptionKeys(): array
+    {
+        return array_values(array_filter(['a', 'b', 'c', 'd', 'e'],
+            fn (string $key) => trim((string) $this->{'option_'.$key}) !== ''));
     }
 
     public function exam()

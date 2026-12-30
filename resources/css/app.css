@@ -612,9 +612,12 @@ a.btn {
     overflow: auto;
 }
 
-.admin-rail,
 .admin-control {
     min-height: 100%;
+}
+
+.admin-rail {
+    padding: 20px;
 }
 
 .compact-head {
@@ -635,13 +638,10 @@ a.btn {
 }
 
 .exam-list-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    display: grid;
+    gap: 6px;
     width: 100%;
-    min-height: 68px;
-    padding: 12px 14px;
+    padding: 12px;
     border: 1px solid var(--border);
     border-radius: var(--r-sm);
     background: var(--surface);
@@ -661,21 +661,232 @@ a.btn {
     background: var(--primary-soft);
 }
 
-.exam-list-item span {
-    display: grid;
-    gap: 4px;
+.exam-list-heading {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
     min-width: 0;
 }
 
-.exam-list-item strong,
-.exam-list-item small {
+.exam-list-heading strong {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    font-size: 14px;
+    line-height: 1.4;
+}
+
+.exam-list-heading svg {
+    flex-shrink: 0;
+    margin-top: 2px;
+    color: var(--primary);
+}
+
+.exam-list-course {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    color: var(--muted);
+    font-size: 12px;
 }
 
-.exam-list-item small {
+.exam-list-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+}
+
+.exam-list-meta small {
+    overflow-wrap: anywhere;
     color: var(--muted);
+    font-size: 12px;
+}
+
+.exam-list-meta .status-pill {
+    min-height: 21px;
+    padding: 2px 7px;
+    font-size: 11px;
+}
+
+.exam-search {
+    margin-bottom: 10px;
+}
+
+.exam-search-control {
+    position: relative;
+}
+
+.exam-search-control > svg {
+    position: absolute;
+    top: 50%;
+    left: 12px;
+    transform: translateY(-50%);
+    color: var(--muted);
+    pointer-events: none;
+}
+
+.exam-search-control input {
+    padding-left: 36px;
+    font-size: 13px;
+}
+
+.exam-filter-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.exam-filter-grid .field {
+    min-width: 0;
+    margin-bottom: 10px;
+}
+
+.exam-filter-grid label,
+.exam-search label {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.exam-filter-grid select {
+    min-width: 0;
+    padding: 9px 8px;
+    font-size: 12px;
+}
+
+.exam-results-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-height: 28px;
+    margin-bottom: 8px;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.exam-text-button {
+    border: 0;
+    padding: 6px 0;
+    background: transparent;
+    color: var(--primary);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.exam-text-button:hover {
+    text-decoration: underline;
+}
+
+.exam-pagination {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 12px;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.exam-pagination .btn {
+    min-width: 40px;
+    min-height: 40px;
+    padding: 8px;
+}
+
+.exam-selection-note {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 12px;
+    padding: 10px;
+    border-radius: var(--r-sm);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.exam-selection-note > span {
+    min-width: 0;
+}
+
+.exam-selection-note strong {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink);
+}
+
+.exam-selection-note button {
+    flex-shrink: 0;
+}
+
+.admin-tool-disclosure {
+    margin-top: 14px;
+    border-top: 1px solid var(--line);
+    padding-top: 14px;
+}
+
+.admin-tool-disclosure + .admin-tool-disclosure {
+    margin-top: 10px;
+    padding-top: 10px;
+}
+
+.admin-tool-disclosure summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 42px;
+    padding: 9px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    background: var(--surface-2);
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 700;
+    list-style: none;
+    cursor: pointer;
+}
+
+.admin-tool-disclosure summary::-webkit-details-marker {
+    display: none;
+}
+
+.admin-tool-disclosure summary:hover {
+    border-color: var(--border-strong);
+}
+
+.admin-tool-disclosure summary > svg {
+    flex-shrink: 0;
+}
+
+.disclosure-chevron {
+    margin-left: auto;
+}
+
+.admin-tool-disclosure[open] .disclosure-chevron {
+    transform: rotate(180deg);
+}
+
+.admin-tool-disclosure .import-box {
+    margin-top: 14px;
+    padding-top: 0;
+    border-top: 0;
+}
+
+.exam-list-item:focus-visible,
+.exam-text-button:focus-visible,
+.exam-pagination .btn:focus-visible,
+.admin-tool-disclosure summary:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 3px;
 }
 
 .status-dot {
@@ -1179,6 +1390,7 @@ a.btn {
 }
 
 .question-text {
+    white-space: pre-wrap;
     font-size: clamp(18px, 2vw, 23px);
     line-height: 1.5;
     font-weight: 700;
@@ -1192,6 +1404,45 @@ a.btn {
     border: 1px solid #d2dce9;
     border-radius: 8px;
     background: #f8fbff;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.question-image-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+    color: #172033;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.question-image-scroll {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.question-image-scroll.is-expanded {
+    overflow: auto;
+    max-height: min(70vh, 760px);
+    overscroll-behavior: contain;
+    border-radius: 6px;
+}
+
+.question-image-scroll.is-expanded img {
+    width: auto;
+    min-width: 100%;
+    max-width: none;
+    max-height: none;
+}
+
+.question-image-hint {
+    margin: 8px 0 0;
+    color: #3c4b62;
+    font-size: 13px;
 }
 
 .question-image-box img {
@@ -1872,3 +2123,52 @@ th.sortable:hover {
         width: 100%;
     }
 }
+
+/* Student roster controls */
+.student-manager { display: grid; gap: 18px; }
+.student-manager .admin-titlebar, .student-manager .alert { margin-bottom: 0; }
+.student-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.student-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.student-summary-card { display: grid; gap: 8px; text-align: left; color: var(--ink); cursor: pointer; }
+.student-summary-card span { color: var(--muted); font-size: 13px; }
+.student-summary-card strong { font-size: 28px; }
+.student-form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.student-filter-grid { display: grid; grid-template-columns: 1.4fr repeat(4, minmax(0, 1fr)); gap: 12px; }
+.student-field-error { color: var(--bad-ink); font-size: 13px; }
+.student-entry { scroll-margin-top: 18px; }
+.student-import-preview { margin-top: 22px; }
+.student-import-preview td { max-width: 380px; overflow-wrap: anywhere; }
+.student-import-preview td > div { margin-top: 5px; }
+.student-bulk { background: var(--warn-soft); border: 1px solid var(--warn-border); border-radius: var(--r-sm); padding: 16px; margin: 14px 0; }
+.student-bulk-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.student-bulk .check-row input { width: 17px; height: 17px; }
+.student-pagination { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; align-items: center; margin-top: 14px; }
+.student-pagination select { padding: 6px; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); background: var(--surface); }
+.student-email { font-size: 12px; overflow-wrap: anywhere; }
+.student-manager .table-wrap { margin-top: 14px; }
+.student-manager th > input, .student-manager td > input { width: 17px; height: 17px; accent-color: var(--primary); }
+@media (max-width: 1050px) { .student-filter-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 700px) {
+ .student-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+ .student-form-grid, .student-filter-grid, .student-bulk-fields { grid-template-columns: 1fr; }
+ .student-manager .admin-titlebar, .student-manager .section-head { align-items: flex-start; flex-direction: column; gap: 12px; }
+ .student-pagination { justify-content: flex-start; }
+ .student-summary-card { padding: 14px; }
+}
+
+
+.exam-location-panel { padding: 14px; border: 1px solid var(--border, #d7e2e7); border-radius: 12px; margin: 14px 0; text-align: left; }
+.exam-location-panel strong { display: flex; align-items: center; gap: 7px; font-size: 14px; }
+.exam-location-panel p { margin: 9px 0; font-size: 13px; line-height: 1.5; }
+.exam-location-panel small { display: block; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.exam-location-panel.ready { border-color: #75a994; }
+.exam-location-panel.locked { border-color: #d89663; }
+.auto-submit-popup { position: fixed; z-index: 1100; right: 24px; bottom: 24px; width: min(470px, calc(100vw - 32px)); display: flex; align-items: center; gap: 14px; padding: 20px; border: 2px solid #ef815e; border-radius: 18px; background: var(--surface, #fff); color: var(--ink, #172b3a); box-shadow: 0 14px 55px #10293b33; }
+.auto-submit-popup > svg { flex-shrink: 0; color: #c64931; }
+.auto-submit-popup p { margin: 6px 0 0; font-size: 13px; line-height: 1.5; }
+.auto-submit-number { flex-shrink: 0; font-size: 48px; font-weight: 800; line-height: 1; min-width: 58px; text-align: center; color: #c64931; font-variant-numeric: tabular-nums; }
+.attempt-location-summary { display: grid; gap: 6px; font-size: 12px; min-width: 145px; text-align: left; }
+.attempt-location-summary .btn { width: fit-content; }
+.location-history-modal { width: min(600px, calc(100vw - 32px)); max-height: 85vh; overflow-y: auto; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.location-history-row { display: grid; gap: 5px; padding: 13px 0; border-top: 1px solid var(--border, #d7e2e7); }
+@media (max-width: 600px) { .auto-submit-popup { right: 16px; bottom: 16px; padding: 14px; gap: 10px; } .auto-submit-number { font-size: 40px; min-width: 47px; } }

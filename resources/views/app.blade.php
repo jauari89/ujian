@@ -3,6 +3,10 @@
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="exam-location-enabled" content="{{ config('exam_access.location_enabled', false) ? 'true' : 'false' }}">
+        @if (config('exam_access.student_login_closed'))
+            <meta name="student-login-notice" content="{{ config('exam_access.student_login_message') }}">
+        @endif
         <title>Smart Exam</title>
         <script>
             (function () {

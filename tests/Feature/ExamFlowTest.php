@@ -19,6 +19,12 @@ class ExamFlowTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['exam_access.all_exam_access_nrps' => []]);
+    }
+
     public function test_student_login_accepts_only_ten_digit_nrp(): void
     {
         User::create([
@@ -44,7 +50,7 @@ class ExamFlowTest extends TestCase
         Carbon::setTestNow('2026-06-01 10:00:00');
         [$student, $exam] = $this->seedExam();
 
-        $response = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start")
+        $response = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start", $this->examLocation())
             ->assertCreated()
             ->json('attempt');
 
@@ -60,7 +66,7 @@ class ExamFlowTest extends TestCase
     {
         Carbon::setTestNow('2026-06-01 10:00:00');
         [$student, $exam] = $this->seedExam();
-        $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start")->json('attempt.id');
+        $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start", $this->examLocation())->json('attempt.id');
         $attempt = Attempt::findOrFail($attemptId);
         $question = $exam->questions()->first();
 
@@ -95,7 +101,7 @@ class ExamFlowTest extends TestCase
     public function test_student_proctoring_absence_events_are_recorded(): void
     {
         [$student, $exam] = $this->seedExam();
-        $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start")
+        $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start", $this->examLocation())
             ->assertCreated()
             ->json('attempt.id');
 
@@ -139,7 +145,7 @@ class ExamFlowTest extends TestCase
     public function test_student_tab_switch_proctoring_events_are_recorded(): void
     {
         [$student, $exam] = $this->seedExam();
-        $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start")
+        $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start", $this->examLocation())
             ->assertCreated()
             ->json('attempt.id');
 
@@ -230,7 +236,7 @@ class ExamFlowTest extends TestCase
             ->assertOk()
             ->assertJsonPath('exam.question_count', 2);
 
-        $attemptAId = $this->actingAs($studentA)->postJson("/api/exams/{$exam->id}/start")
+        $attemptAId = $this->actingAs($studentA)->postJson("/api/exams/{$exam->id}/start", $this->examLocation())
             ->assertCreated()
             ->assertJsonPath('attempt.total_questions', 2)
             ->json('attempt.id');
@@ -239,7 +245,7 @@ class ExamFlowTest extends TestCase
         $this->assertContains($classAQuestion->id, $attemptAQuestionIds);
         $this->assertNotContains($classBQuestion->id, $attemptAQuestionIds);
 
-        $attemptBId = $this->actingAs($studentB)->postJson("/api/exams/{$exam->id}/start")
+        $attemptBId = $this->actingAs($studentB)->postJson("/api/exams/{$exam->id}/start", $this->examLocation())
             ->assertCreated()
             ->assertJsonPath('attempt.total_questions', 2)
             ->json('attempt.id');
@@ -300,7 +306,7 @@ class ExamFlowTest extends TestCase
 
         $this->assertSame(['Quiz Desain Web', 'UTS Desain Web'], collect($payload['exams'])->pluck('title')->all());
 
-        $quizAttemptId = $this->actingAs($student)->postJson("/api/exams/{$quiz->id}/start")
+        $quizAttemptId = $this->actingAs($student)->postJson("/api/exams/{$quiz->id}/start", $this->examLocation())
             ->assertCreated()
             ->json('attempt.id');
 
@@ -416,7 +422,7 @@ class ExamFlowTest extends TestCase
             ->assertOk()
             ->assertJsonPath('exam.questions_count', 2);
 
-        $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start")
+        $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start", $this->examLocation())
             ->assertCreated()
             ->json('attempt.id');
         $usedQuestion = Attempt::with('answers')->findOrFail($attemptId)->answers->first()->question_id;
@@ -444,7 +450,7 @@ class ExamFlowTest extends TestCase
             ]);
         }
 
-        $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start")
+        $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start", $this->examLocation())
             ->assertCreated()
             ->assertJsonPath('attempt.total_questions', 12)
             ->json('attempt.id');
@@ -453,11 +459,17 @@ class ExamFlowTest extends TestCase
         $this->assertSame(2, $attempt->answers->take(2)->filter(fn (AttemptAnswer $answer) => $answer->question->question_type === 'multiple_choice')->count());
         $this->assertSame(10, $attempt->answers->filter(fn (AttemptAnswer $answer) => $answer->question->question_type === 'true_false')->count());
 
+        $displayedAnswers = collect($this->getJson("/api/attempts/{$attempt->id}")->assertOk()->json('attempt.answers'))->keyBy('question_id');
+
         foreach ($attempt->answers as $answer) {
             if ($answer->question->question_type === 'true_false') {
+                $displayedQuestion = $displayedAnswers[$answer->question_id]['question'];
+                $selected = collect(['a', 'b', 'c', 'd'])->mapWithKeys(fn ($key) => [
+                    $key => in_array($displayedQuestion['option_'.$key], ['Pernyataan A', 'Pernyataan C'], true),
+                ])->all();
                 $this->actingAs($student)->postJson("/api/attempts/{$attempt->id}/answer", [
                     'question_id' => $answer->question_id,
-                    'selected_options' => ['a' => true, 'b' => false, 'c' => true, 'd' => false],
+                    'selected_options' => $selected,
                 ])->assertOk();
             } else {
                 $this->actingAs($student)->postJson("/api/attempts/{$attempt->id}/answer", [
@@ -509,7 +521,7 @@ class ExamFlowTest extends TestCase
             'explanation' => 'Request, route, controller, model, view, response.',
         ]);
 
-        $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start")
+        $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start", $this->examLocation())
             ->assertCreated()
             ->json('attempt.id');
 
@@ -526,9 +538,21 @@ class ExamFlowTest extends TestCase
         ])->assertOk()
             ->assertJsonPath('answer.essay_answer', $essay);
 
+        $this->postJson("/api/attempts/{$attemptId}/answer", [
+            'question_id' => $hotsQuestion->id,
+        ])->assertUnprocessable()->assertJsonValidationErrors('essay_answer');
+        $this->postJson("/api/attempts/{$attemptId}/answer", [
+            'question_id' => $hotsQuestion->id,
+            'essay_answer' => '',
+        ])->assertOk()->assertJsonPath('answer.essay_answer', null);
+        $this->postJson("/api/attempts/{$attemptId}/answer", [
+            'question_id' => $hotsQuestion->id,
+            'essay_answer' => $essay,
+        ])->assertOk()->assertJsonPath('answer.essay_answer', $essay);
+
         $this->actingAs($student)->postJson("/api/attempts/{$attemptId}/submit")
             ->assertOk()
-            ->assertJsonPath('attempt.total_questions', 2);
+            ->assertJsonPath('attempt.total_questions', 3);
 
         $this->assertDatabaseHas('attempt_answers', [
             'attempt_id' => $attemptId,
@@ -658,7 +682,7 @@ class ExamFlowTest extends TestCase
             ->assertOk()
             ->json('exams');
         $this->assertNotContains('Quiz Desain Web Kelas A', collect($studentBWebExams)->pluck('title')->all());
-        $this->actingAs($studentB)->postJson("/api/exams/{$classAExam['id']}/start")
+        $this->actingAs($studentB)->postJson("/api/exams/{$classAExam['id']}/start", $this->examLocation())
             ->assertForbidden()
             ->assertJsonPath('message', 'Ujian ini khusus untuk kelas lain.');
 
@@ -792,7 +816,7 @@ class ExamFlowTest extends TestCase
             'role' => 'admin',
         ]);
 
-        $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start")
+        $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start", $this->examLocation())
             ->assertCreated();
 
         $this->actingAs($admin)->getJson('/api/admin/master-data')
@@ -828,9 +852,10 @@ class ExamFlowTest extends TestCase
         ]);
 
         $this->actingAs($student)->getJson('/api/exams/active?course_slug=k3l')
-            ->assertNotFound();
+            ->assertOk()
+            ->assertJsonPath('exam.id', $exam->id);
 
-        $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start")
+        $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start", $this->examLocation())
             ->assertUnprocessable()
             ->assertJsonPath('message', 'Masa ujian belum dibuka.');
 
@@ -848,7 +873,7 @@ class ExamFlowTest extends TestCase
             ->assertJsonPath('exam.duration_minutes', 45)
             ->assertJsonPath('exam.is_open_now', true);
 
-        $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start")
+        $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start", $this->examLocation())
             ->assertCreated()
             ->json('attempt.id');
         $this->assertSame('2026-06-01 10:45:00', Attempt::findOrFail($attemptId)->ends_at->format('Y-m-d H:i:s'));
@@ -866,7 +891,7 @@ class ExamFlowTest extends TestCase
         ])->assertOk()
             ->assertJsonPath('exam.is_active', false);
 
-        $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start")
+        $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start", $this->examLocation())
             ->assertUnprocessable()
             ->assertJsonPath('message', 'Ujian ditutup oleh admin.');
 
@@ -878,7 +903,7 @@ class ExamFlowTest extends TestCase
         [$students, $exam] = $this->seedPackagedExam();
 
         $attempts = collect($students)->map(function (User $student) use ($exam) {
-            $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start")
+            $attemptId = $this->actingAs($student)->postJson("/api/exams/{$exam->id}/start", $this->examLocation())
                 ->assertCreated()
                 ->json('attempt.id');
 
@@ -910,7 +935,7 @@ class ExamFlowTest extends TestCase
             'role' => 'admin',
         ]);
 
-        $attemptId = $this->actingAs($students[0])->postJson("/api/exams/{$exam->id}/start")
+        $attemptId = $this->actingAs($students[0])->postJson("/api/exams/{$exam->id}/start", $this->examLocation())
             ->assertCreated()
             ->json('attempt.id');
 

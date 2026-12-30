@@ -11,6 +11,7 @@ class Attempt extends Model
         'exam_package_id',
         'shuffle_pattern',
         'tf_options_shuffled',
+        'question_selection',
         'user_id',
         'started_at',
         'ends_at',
@@ -38,6 +39,7 @@ class Attempt extends Model
             'numeric_grade' => 'float',
             'shuffle_pattern' => 'integer',
             'tf_options_shuffled' => 'boolean',
+            'question_selection' => 'array',
             'total_questions' => 'integer',
             'proctor_warnings' => 'integer',
             'proctor_violation' => 'boolean',
@@ -63,6 +65,38 @@ class Attempt extends Model
     public function answers()
     {
         return $this->hasMany(AttemptAnswer::class)->orderBy('display_order');
+    }
+
+    public function locations()
+    {
+        return $this->hasMany(AttemptLocation::class);
+    }
+
+    public function latestLocation()
+    {
+        return $this->hasOne(AttemptLocation::class)->latestOfMany();
+    }
+
+    public function latestLocatedPoint()
+    {
+        return $this->hasOne(AttemptLocation::class)->ofMany(
+            ['id' => 'max'],
+            fn ($query) => $query->where('status', 'granted')
+        );
+    }
+
+    public function locationSummary(): array
+    {
+        $this->loadMissing(['latestLocation', 'latestLocatedPoint']);
+
+        return [
+            'status' => $this->latestLocation?->status ?? 'not_recorded',
+            'recorded_at' => $this->latestLocation?->recorded_at,
+            'latitude' => $this->latestLocatedPoint?->latitude,
+            'longitude' => $this->latestLocatedPoint?->longitude,
+            'accuracy_m' => $this->latestLocatedPoint?->accuracy_m,
+            'coordinates_recorded_at' => $this->latestLocatedPoint?->recorded_at,
+        ];
     }
 
     /**

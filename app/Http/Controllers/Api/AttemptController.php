@@ -6,6 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Models\Attempt;
 use App\Models\AttemptAnswer;
 use App\Models\GradeScale;
+use App\Support\ExamLocation;
+use App\Support\StudentClassScope;
+use App\Support\StudentExamAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -26,12 +29,32 @@ class AttemptController extends Controller
             'exam:id,course_id,title,duration_minutes',
             'exam.course:id,name,slug',
             'package:id,name,code',
-            'answers.question:id,exam_id,week,question_type,level,question_text,image_url,option_a,option_b,option_c,option_d',
+            'answers.question:id,exam_id,week,question_type,level,question_text,image_url,option_a,option_b,option_c,option_d,option_e',
         ]);
 
         $this->applyTrueFalseOptionShuffle($attempt);
+        foreach ($attempt->answers as $answer) {
+            $this->presentMultipleChoiceAnswer($answer);
+        }
 
-        return response()->json(['attempt' => $attempt]);
+        return response()->json(['attempt' => $attempt, 'location' => $attempt->locationSummary(), 'server_time' => now()->toISOString()]);
+    }
+
+    public function recordLocation(Request $request, Attempt $attempt)
+    {
+        $this->authorizeAttempt($request, $attempt);
+        $location = ExamLocation::validate($request);
+
+        return DB::transaction(function () use ($attempt, $location) {
+            $locked = Attempt::whereKey($attempt->id)->lockForUpdate()->firstOrFail();
+            if ($locked->status !== 'in_progress' || now()->greaterThanOrEqualTo($locked->ends_at)) {
+                return response()->json(['message' => 'Pencatatan lokasi berhenti karena ujian telah selesai.'], 409);
+            }
+
+            $record = ExamLocation::record($locked, $location, 'update');
+
+            return response()->json(['location' => $record]);
+        });
     }
 
     public function answer(Request $request, Attempt $attempt)
@@ -48,6 +71,8 @@ class AttemptController extends Controller
 
             return response()->json(['message' => 'Waktu ujian sudah habis. Jawaban tidak bisa diubah.'], 422);
         }
+
+        ExamLocation::ensureGranted($attempt);
 
         $answer = AttemptAnswer::where('attempt_id', $attempt->id)
             ->where('question_id', $data['question_id'])
@@ -72,29 +97,31 @@ class AttemptController extends Controller
             ]);
         } elseif ($questionType === 'hots') {
             $essayData = $request->validate([
-                'essay_answer' => ['required', 'string', 'max:10000'],
+                'essay_answer' => ['present', 'nullable', 'string', 'max:10000'],
             ]);
 
             $answer->update([
                 'selected_option' => null,
                 'selected_options' => null,
-                'essay_answer' => $essayData['essay_answer'],
+                'essay_answer' => $essayData['essay_answer'] ?? null,
                 'answered_at' => now(),
             ]);
         } else {
             $choiceData = $request->validate([
-                'selected_option' => ['required', Rule::in(['a', 'b', 'c', 'd'])],
+                'selected_option' => ['required', Rule::in($answer->option_order ? array_keys($answer->option_order) : $answer->question->multipleChoiceOptionKeys())],
             ]);
 
             $answer->update([
-                'selected_option' => $choiceData['selected_option'],
+                'selected_option' => $answer->option_order[$choiceData['selected_option']] ?? $choiceData['selected_option'],
                 'selected_options' => null,
                 'essay_answer' => null,
                 'answered_at' => now(),
             ]);
         }
 
-        return response()->json(['answer' => $answer]);
+        $this->presentMultipleChoiceAnswer($answer);
+
+        return response()->json(['answer' => $answer->unsetRelation('question')]);
     }
 
     public function uploadFile(Request $request, Attempt $attempt)
@@ -107,6 +134,8 @@ class AttemptController extends Controller
 
             return response()->json(['message' => 'Masa pengumpulan tugas sudah berakhir.'], 422);
         }
+
+        ExamLocation::ensureGranted($attempt);
 
         $data = $request->validate([
             'question_id' => ['required', 'integer', Rule::exists('questions', 'id')->where('exam_id', $attempt->exam_id)],
@@ -184,7 +213,11 @@ class AttemptController extends Controller
     {
         $this->authorizeAttempt($request, $attempt);
 
-        $attempt = DB::transaction(fn () => $this->scoreAttempt($attempt));
+        $attempt = DB::transaction(function () use ($attempt) {
+            $locked = Attempt::whereKey($attempt->id)->lockForUpdate()->firstOrFail();
+
+            return $locked->submitted_at ? $locked : $this->scoreAttempt($locked);
+        });
 
         return response()->json(['attempt' => $attempt]);
     }
@@ -208,10 +241,13 @@ class AttemptController extends Controller
             'exam:id,course_id,title,duration_minutes',
             'exam.course:id,name,slug',
             'package:id,name,code',
-            'answers.question:id,exam_id,week,question_type,level,question_text,image_url,option_a,option_b,option_c,option_d',
+            'answers.question:id,exam_id,week,question_type,level,question_text,image_url,option_a,option_b,option_c,option_d,option_e',
         ]);
 
         $this->applyTrueFalseOptionShuffle($attempt);
+        foreach ($attempt->answers as $answer) {
+            $this->presentMultipleChoiceAnswer($answer);
+        }
 
         return response()->json([
             'attempt' => $attempt,
@@ -224,10 +260,32 @@ class AttemptController extends Controller
         ]);
     }
 
+    private function presentMultipleChoiceAnswer(AttemptAnswer $answer): void
+    {
+        if (!$answer->option_order || ($answer->question?->question_type ?? 'multiple_choice') !== 'multiple_choice') {
+            return;
+        }
+        $canonical = $answer->question;
+        $shown = clone $canonical;
+        foreach (['a', 'b', 'c', 'd', 'e'] as $slot) {
+            $key = $answer->option_order[$slot] ?? null;
+            $shown->{'option_'.$slot} = $key === null ? null : $canonical->{'option_'.$key};
+        }
+        if ($answer->selected_option !== null) {
+            $slot = array_search($answer->selected_option, $answer->option_order, true);
+            $answer->selected_option = $slot === false ? null : $slot;
+        }
+        $answer->setRelation('question', $shown);
+    }
+
     private function authorizeAttempt(Request $request, Attempt $attempt): void
     {
         if ($request->user()->role !== 'admin' && $attempt->user_id !== $request->user()->id) {
             abort(403, 'Forbidden');
+        }
+
+        if ($request->user()->role !== 'admin' && StudentExamAccess::isBlocked($request->user(), $attempt->exam)) {
+            abort(403, 'Akses ujian ini telah dicabut oleh admin.');
         }
     }
 
@@ -247,6 +305,9 @@ class AttemptController extends Controller
 
     private function appendMissingTrueFalseAnswers(Attempt $attempt): void
     {
+        if ($attempt->question_selection !== null) {
+            return;
+        }
         if ($attempt->status !== 'in_progress') {
             return;
         }
@@ -255,21 +316,26 @@ class AttemptController extends Controller
             ->whereHas('question', fn ($question) => $question->where('question_type', 'true_false'))
             ->count();
 
-        if ($existingTrueFalseCount >= self::TRUE_FALSE_ATTEMPT_LIMIT) {
+        $trueFalseLimit = (int) config('exam_access.true_false_attempt_limits_by_exam_id.'.$attempt->exam_id, self::TRUE_FALSE_ATTEMPT_LIMIT);
+        if ($existingTrueFalseCount >= $trueFalseLimit) {
             return;
         }
 
         $existingQuestionIds = $attempt->answers()->pluck('question_id')->all();
-        $className = $attempt->loadMissing('user')->user?->class_name;
+        $attempt->loadMissing('user', 'exam');
+        $className = $attempt->user
+            ? StudentExamAccess::questionClassName($attempt->user, $attempt->exam)
+            : null;
+        $classNames = StudentClassScope::matchingNames($className);
         $missingQuestions = $attempt->exam->questions()
             ->where('question_type', 'true_false')
             ->where(fn ($questions) => $questions
                 ->whereNull('class_name')
-                ->when($className, fn ($questions) => $questions->orWhere('class_name', $className)))
+                ->when($classNames, fn ($questions) => $questions->orWhereIn('class_name', $classNames)))
             ->whereNotIn('id', $existingQuestionIds)
             ->orderBy('week')
             ->orderBy('id')
-            ->limit(self::TRUE_FALSE_ATTEMPT_LIMIT - $existingTrueFalseCount)
+            ->limit($trueFalseLimit - $existingTrueFalseCount)
             ->get(['id']);
 
         if ($missingQuestions->isEmpty()) {
@@ -348,7 +414,13 @@ class AttemptController extends Controller
             // jadi kunci kanonik diputar ke urutan tampil sebelum dibandingkan.
             $correct = $this->displayOrderedCorrectOptions($attempt, $answer->question);
 
+            if (! $answer->question->trueFalseOptionKeys()) {
+                return false;
+            }
             foreach (['a', 'b', 'c', 'd'] as $key) {
+                if ($correct[$key] === null) {
+                    continue;
+                }
                 if ($selected[$key] === null || $selected[$key] !== $correct[$key]) {
                     return false;
                 }
@@ -384,9 +456,10 @@ class AttemptController extends Controller
      * @return array<int, string> mis. ['c','a','d','b'] = slot tampil A..D
      *                            menampilkan opsi kanonik c, a, d, b.
      */
-    private function trueFalseOptionOrder(Attempt $attempt, int $questionId): array
+    private function trueFalseOptionOrder(Attempt $attempt, $question): array
     {
-        $keys = ['a', 'b', 'c', 'd'];
+        $keys = $question->trueFalseOptionKeys();
+        $questionId = $question->id;
         $seed = "tfopt:{$attempt->exam_id}:{$attempt->user_id}:{$attempt->shuffle_pattern}:{$questionId}";
 
         usort($keys, fn (string $left, string $right) => crc32("{$seed}:{$left}") <=> crc32("{$seed}:{$right}"));
@@ -411,7 +484,7 @@ class AttemptController extends Controller
                 continue;
             }
 
-            $order = $this->trueFalseOptionOrder($attempt, $question->id);
+            $order = $this->trueFalseOptionOrder($attempt, $question);
             $canonical = [
                 'a' => $question->option_a,
                 'b' => $question->option_b,
@@ -419,10 +492,10 @@ class AttemptController extends Controller
                 'd' => $question->option_d,
             ];
 
-            $question->option_a = $canonical[$order[0]];
-            $question->option_b = $canonical[$order[1]];
-            $question->option_c = $canonical[$order[2]];
-            $question->option_d = $canonical[$order[3]];
+            $question->option_a = isset($order[0]) ? $canonical[$order[0]] : '';
+            $question->option_b = isset($order[1]) ? $canonical[$order[1]] : '';
+            $question->option_c = isset($order[2]) ? $canonical[$order[2]] : '';
+            $question->option_d = isset($order[3]) ? $canonical[$order[3]] : '';
         }
     }
 
@@ -435,16 +508,19 @@ class AttemptController extends Controller
     private function displayOrderedCorrectOptions(Attempt $attempt, $question): array
     {
         $canonical = $this->normalizeBooleanOptions($question->correct_options ?? []);
+        foreach (array_diff(['a', 'b', 'c', 'd'], $question->trueFalseOptionKeys()) as $key) {
+            $canonical[$key] = null;
+        }
 
         if (! $attempt->tf_options_shuffled) {
             return $canonical;
         }
 
-        $order = $this->trueFalseOptionOrder($attempt, $question->id);
+        $order = $this->trueFalseOptionOrder($attempt, $question);
         $slots = ['a', 'b', 'c', 'd'];
 
         return collect($slots)
-            ->mapWithKeys(fn (string $slot, int $index) => [$slot => $canonical[$order[$index]]])
+            ->mapWithKeys(fn (string $slot, int $index) => [$slot => isset($order[$index]) ? $canonical[$order[$index]] : null])
             ->all();
     }
 }

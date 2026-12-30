@@ -83,6 +83,7 @@ Artisan::command('exam:import-json {file : Path file JSON soal} {--course= : Nam
                     'option_b' => $question['option_b'],
                     'option_c' => $question['option_c'],
                     'option_d' => $question['option_d'],
+                    'option_e' => $questionType === 'multiple_choice' ? ($question['option_e'] ?? null) : null,
                     'correct_option' => $correctOption,
                     'correct_options' => $correctOptions,
                     'explanation' => $question['explanation'] ?? null,

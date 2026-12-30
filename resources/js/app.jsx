@@ -1,9 +1,14 @@
 import './bootstrap';
+import AdminStudents from './AdminStudents';
+import { academicYearLabel } from './academicYear';
+import { requestExamLocation } from './examLocation';
+import useExamLocation from './useExamLocation';
+import { AutoSubmitCountdown, ExamLocationPanel, AttemptLocationSummary } from './ExamMonitoring';
 import '../css/app.css';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { BarChart3, BookOpen, CalendarClock, Camera, CameraOff, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Clock, Database, Download, FileUp, LayoutDashboard, LogOut, Moon, Pencil, Plus, Power, RotateCcw, ShieldCheck, Sun, Trash2, Users, X } from 'lucide-react';
+import { BarChart3, BookOpen, CalendarClock, Camera, CameraOff, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Clock, Database, Download, FileUp, LayoutDashboard, LogOut, Moon, Pencil, Plus, Power, RotateCcw, Search, ShieldCheck, Sun, Trash2, Users, X } from 'lucide-react';
 import { FaceDetector, FilesetResolver } from '@mediapipe/tasks-vision';
 
 const api = {
@@ -36,7 +41,10 @@ const api = {
         const text = await response.text();
         const json = text ? JSON.parse(text) : null;
         if (!response.ok) {
-            throw new Error(json?.message || 'Request gagal.');
+            const error = new Error(json?.message || 'Request gagal.');
+            error.errors = json?.errors || {};
+            error.status = response.status;
+            throw error;
         }
 
         return json;
@@ -55,6 +63,8 @@ const api = {
     },
 };
 
+const STUDENT_LOGIN_NOTICE = document.querySelector('meta[name="student-login-notice"]')?.content;
+const EXAM_LOCATION_ENABLED = document.querySelector('meta[name="exam-location-enabled"]')?.content === 'true';
 const PROCTOR_ABSENCE_LIMIT_SECONDS = 10;
 const PROCTOR_WARNING_LIMIT = 5;
 const PROCTOR_TAB_SWITCH_DEBOUNCE_MS = 1000;
@@ -86,7 +96,7 @@ function App() {
                     <Route path="/result/:id" element={<Private user={user}><ResultPage /></Private>} />
                     <Route path="/admin/master" element={<Private user={user} role="admin"><AdminMaster /></Private>} />
                     <Route path="/admin/grading" element={<Private user={user} role="admin"><AdminGrading /></Private>} />
-                    <Route path="/admin/students" element={<Private user={user} role="admin"><AdminStudents /></Private>} />
+                    <Route path="/admin/students" element={<Private user={user} role="admin"><AdminStudents api={api} classLabel={studentClassLabel} /></Private>} />
                     <Route path="/admin/report" element={<Private user={user} role="admin"><AdminReport /></Private>} />
                     <Route path="/admin/import" element={<Private user={user} role="admin"><AdminImport /></Private>} />
                     <Route path="/admin/exams" element={<Private user={user} role="admin"><AdminImport title="UJIAN" subtitle="CRUD ujian, masa akses, status buka/tutup, reset attempt, dan pengelolaan soal." /></Private>} />
@@ -173,224 +183,30 @@ function AdminNav() {
     );
 }
 
-function AdminStudents() {
-    const emptyForm = { nrp: '', name: '', email: '', class_name: '', password: '' };
-    const [students, setStudents] = useState([]);
-    const [classes, setClasses] = useState([]);
-    const [loaded, setLoaded] = useState(false);
-    const [message, setMessage] = useState('');
-    const [error, setError] = useState('');
-    const [busy, setBusy] = useState(false);
-    const [filter, setFilter] = useState('');
-    const [classFilter, setClassFilter] = useState('');
-    const [editingId, setEditingId] = useState(null);
-    const [form, setForm] = useState(emptyForm);
-    const [page, setPage] = useState(1);
-    const pageSize = 20;
 
-    const loadStudents = () => {
-        setError('');
-        return api.get('/api/admin/students')
-            .then((data) => {
-                setStudents(data.students || []);
-                setClasses(data.classes || []);
-                setLoaded(true);
-            })
-            .catch((err) => setError(err.message));
-    };
+function QuestionIllustration({ src, title = 'Ilustrasi soal' }) {
+    const [expanded, setExpanded] = useState(false);
+    const [failed, setFailed] = useState(false);
 
     useEffect(() => {
-        loadStudents();
-    }, []);
-
-    const startEdit = (student) => {
-        setEditingId(student.id);
-        setForm({
-            nrp: student.nrp || '',
-            name: student.name || '',
-            email: student.email || '',
-            class_name: student.class_name || '',
-            password: '',
-        });
-        setMessage('');
-        setError('');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-    };
-
-    const cancelEdit = () => {
-        setEditingId(null);
-        setForm(emptyForm);
-    };
-
-    const submitForm = async (event) => {
-        event.preventDefault();
-        setBusy(true);
-        setMessage('');
-        setError('');
-        try {
-            const payload = {
-                nrp: form.nrp.trim(),
-                name: form.name.trim(),
-                email: form.email.trim() || null,
-                class_name: form.class_name.trim() || null,
-            };
-            if (form.password.trim()) payload.password = form.password.trim();
-
-            if (editingId) {
-                await api.post(`/api/admin/students/${editingId}`, payload);
-                setMessage('Mahasiswa berhasil diperbarui.');
-            } else {
-                await api.post('/api/admin/students', payload);
-                setMessage('Mahasiswa berhasil ditambahkan.');
-            }
-            cancelEdit();
-            await loadStudents();
-        } catch (err) {
-            setError(err.message);
-        } finally {
-            setBusy(false);
-        }
-    };
-
-    const deleteStudent = async (student) => {
-        if (!confirm(`Hapus mahasiswa ${student.name} (${student.nrp})? Tindakan ini tidak bisa dibatalkan.`)) return;
-        setMessage('');
-        setError('');
-        try {
-            await api.delete(`/api/admin/students/${student.id}`);
-            if (editingId === student.id) cancelEdit();
-            setMessage('Mahasiswa berhasil dihapus.');
-            await loadStudents();
-        } catch (err) {
-            setError(err.message);
-        }
-    };
-
-    const filtered = useMemo(() => {
-        const keyword = filter.trim().toLowerCase();
-        return students.filter((student) => {
-            if (classFilter && (student.class_name || '') !== classFilter) return false;
-            if (!keyword) return true;
-            return [student.name, student.nrp, student.email, student.class_name]
-                .some((value) => String(value || '').toLowerCase().includes(keyword));
-        });
-    }, [students, filter, classFilter]);
-
-    useEffect(() => { setPage(1); }, [filter, classFilter]);
-
-    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-    const pageSafe = Math.min(page, totalPages);
-    const paged = filtered.slice((pageSafe - 1) * pageSize, pageSafe * pageSize);
+        setExpanded(false);
+        setFailed(false);
+    }, [src]);
 
     return (
-        <div className="admin-students">
-            <section className="admin-titlebar">
-                <div>
-                    <h1>Kelola Mahasiswa</h1>
-                    <p className="muted">Tambah, ubah, dan hapus akun mahasiswa. Password default = NRP.</p>
-                </div>
-            </section>
-
-            {message && <div className="alert">{message}</div>}
-            {error && <div className="alert error">{error}</div>}
-
-            <div className="master-grid">
-                <section className="panel master-create">
-                    <div className="compact-head">
-                        <h2>{editingId ? 'Edit Mahasiswa' : 'Tambah Mahasiswa'}</h2>
-                        <span>{editingId ? 'Edit' : 'Baru'}</span>
-                    </div>
-                    <form onSubmit={submitForm}>
-                        <div className="field">
-                            <label>NRP</label>
-                            <input value={form.nrp} onChange={(event) => setForm({ ...form, nrp: event.target.value })} placeholder="5123500001" maxLength={10} required />
-                        </div>
-                        <div className="field">
-                            <label>Nama</label>
-                            <input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="Nama lengkap" required />
-                        </div>
-                        <div className="field">
-                            <label>Kelas</label>
-                            <input list="admin-class-options" value={form.class_name} onChange={(event) => setForm({ ...form, class_name: event.target.value })} placeholder="Contoh: 3 MMB A" />
-                            <datalist id="admin-class-options">
-                                {classes.map((name) => <option key={name} value={name} />)}
-                            </datalist>
-                        </div>
-                        <div className="field">
-                            <label>Email <span className="muted">(opsional)</span></label>
-                            <input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} placeholder="opsional" />
-                        </div>
-                        <div className="field">
-                            <label>Password <span className="muted">{editingId ? '(kosongkan = tidak diubah)' : '(kosongkan = sama dengan NRP)'}</span></label>
-                            <input value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} placeholder={editingId ? 'Reset password (opsional)' : 'Default: NRP'} />
-                        </div>
-                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                            <button className="btn primary" disabled={busy}>
-                                {editingId ? <><Check size={17} /> Simpan Perubahan</> : <><Plus size={17} /> Tambah Mahasiswa</>}
-                            </button>
-                            {editingId && <button type="button" className="btn secondary" onClick={cancelEdit}><X size={17} /> Batal</button>}
-                        </div>
-                    </form>
-                </section>
-
-                <section className="panel">
-                    <div className="section-head">
-                        <div>
-                            <h2>Daftar Mahasiswa</h2>
-                            <p className="muted">{filtered.length} dari {students.length} mahasiswa tampil.</p>
-                        </div>
-                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                            <select value={classFilter} onChange={(event) => setClassFilter(event.target.value)}>
-                                <option value="">Semua kelas</option>
-                                {classes.map((name) => <option key={name} value={name}>{name}</option>)}
-                            </select>
-                            <input className="search-input" value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Cari nama, NRP, kelas..." />
-                        </div>
-                    </div>
-                    <div className="table-wrap">
-                        <table>
-                            <thead>
-                                <tr>
-                                    <th>NRP</th>
-                                    <th>Nama</th>
-                                    <th>Kelas</th>
-                                    <th>Email</th>
-                                    <th>Status</th>
-                                    <th>Ujian</th>
-                                    <th>Aksi</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {paged.map((student) => (
-                                    <tr key={student.id} className={editingId === student.id ? 'active' : ''}>
-                                        <td>{student.nrp || '-'}</td>
-                                        <td>{student.name}</td>
-                                        <td>{student.class_name || '-'}</td>
-                                        <td>{student.email || '-'}</td>
-                                        <td><span className={`status-pill mini ${student.has_logged_in ? 'open' : 'closed'}`}>{student.has_logged_in ? 'Sudah login' : 'Belum'}</span></td>
-                                        <td>{student.attempts_count}</td>
-                                        <td>
-                                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                                                <button className="btn secondary mini" onClick={() => startEdit(student)}><Pencil size={15} /> Edit</button>
-                                                <button className="btn danger mini" onClick={() => deleteStudent(student)}><Trash2 size={15} /> Hapus</button>
-                                            </div>
-                                        </td>
-                                    </tr>
-                                ))}
-                                {loaded && filtered.length === 0 && <tr><td colSpan="7">Mahasiswa tidak ditemukan.</td></tr>}
-                            </tbody>
-                        </table>
-                    </div>
-                    {totalPages > 1 && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, justifyContent: 'flex-end', marginTop: 12 }}>
-                            <button className="btn secondary mini" disabled={pageSafe <= 1} onClick={() => setPage(pageSafe - 1)}><ChevronLeft size={15} /> Sebelumnya</button>
-                            <span className="muted">Halaman {pageSafe} / {totalPages}</span>
-                            <button className="btn secondary mini" disabled={pageSafe >= totalPages} onClick={() => setPage(pageSafe + 1)}>Berikutnya <ChevronRight size={15} /></button>
-                        </div>
-                    )}
-                </section>
+        <figure className="question-image-box">
+            <figcaption className="question-image-toolbar">
+                <span>{title}</span>
+                <button type="button" className="btn secondary mini" aria-expanded={expanded} disabled={failed} onClick={() => setExpanded(!expanded)}>
+                    <Search size={15} /> {expanded ? 'Sesuaikan ilustrasi' : 'Perbesar ilustrasi'}
+                </button>
+            </figcaption>
+            {failed && <p className="muted" role="status">Ilustrasi belum tersedia.</p>}
+            <div className={`question-image-scroll ${expanded ? 'is-expanded' : ''}`} tabIndex={expanded ? 0 : undefined} aria-label={expanded ? 'Ilustrasi diperbesar; gulir untuk melihat seluruh gambar' : undefined}>
+                <img src={src} alt={title} onLoad={() => setFailed(false)} onError={() => setFailed(true)} style={failed ? { display: 'none' } : undefined} />
             </div>
-        </div>
+            {expanded && !failed && <p className="question-image-hint">Gulir atau geser di dalam gambar untuk melihat detail.</p>}
+        </figure>
     );
 }
 
@@ -426,16 +242,23 @@ function Login({ setUser }) {
     return (
         <div className="panel" style={{ maxWidth: 440, margin: '40px auto' }}>
             <h1>Smart Exam</h1>
-            <p className="muted">Mahasiswa masuk dengan NRP 10 digit. Admin masuk dengan email.</p>
-            {error && <div className="alert error">{error}</div>}
+            {STUDENT_LOGIN_NOTICE ? (
+                <div className={error === STUDENT_LOGIN_NOTICE ? 'alert error' : 'alert'} role={error === STUDENT_LOGIN_NOTICE ? 'alert' : 'status'}>
+                    <strong>{STUDENT_LOGIN_NOTICE}</strong>
+                    <div>Login mahasiswa ditutup.</div>
+                </div>
+            ) : (
+                <p className="muted">Mahasiswa masuk dengan NRP 10 digit. Admin masuk dengan email.</p>
+            )}
+            {error && error !== STUDENT_LOGIN_NOTICE && <div className="alert error" role="alert">{error}</div>}
             <form onSubmit={submit}>
                 <div className="field">
-                    <label>NRP / Email Admin</label>
-                    <input value={nrp} onChange={(e) => setNrp(e.target.value)} placeholder="2026000001" required />
+                    <label htmlFor="login-id">{STUDENT_LOGIN_NOTICE ? 'Email Admin' : 'NRP / Email Admin'}</label>
+                    <input id="login-id" autoComplete="username" value={nrp} onChange={(e) => setNrp(e.target.value)} placeholder={STUDENT_LOGIN_NOTICE ? 'Email admin' : '2026000001'} required />
                 </div>
                 <div className="field">
-                    <label>Password</label>
-                    <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+                    <label htmlFor="login-password">Password</label>
+                    <input id="login-password" autoComplete="current-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
                 </div>
                 <button className="btn primary" disabled={busy}>{busy ? 'Masuk...' : 'Masuk'}</button>
             </form>
@@ -459,7 +282,7 @@ function CourseSelect({ user }) {
             <section className="panel">
                 <h1>Pilih Mata Kuliah</h1>
                 <p className="muted">
-                    {user?.class_name ? `Kelas ${user.class_name}` : 'Pilih ujian yang akan dikerjakan.'}
+                    {user?.class_name ? `Kelas ${studentClassLabel(user)}` : 'Pilih ujian yang akan dikerjakan.'}
                 </p>
                 {error && <div className="alert error">{error}</div>}
                 {!error && courses.length === 0 && <div className="alert">Belum ada mata kuliah aktif untuk kelas ini.</div>}
@@ -527,7 +350,8 @@ function ExamHome() {
         setBusy(examItem.id);
         setError('');
         try {
-            const result = await api.post(`/api/exams/${examItem.id}/start`);
+            const location = EXAM_LOCATION_ENABLED ? await requestExamLocation() : undefined;
+            const result = await api.post(`/api/exams/${examItem.id}/start`, { location });
             navigate(`/attempt/${result.attempt.id}`);
         } catch (err) {
             if (err.message.includes('Attempt') && examItem.attempt) navigate(`/attempt/${examItem.attempt.id}`);
@@ -554,6 +378,7 @@ function ExamHome() {
                     <div>
                         <h1>{courseName || 'Ujian Aktif'}</h1>
                         <p className="muted">Pilih ujian aktif yang akan dikerjakan. Setiap ujian punya attempt dan timer masing-masing.</p>
+                        {EXAM_LOCATION_ENABLED && <p className="muted">Izin lokasi wajib aktif. Lokasi perangkat direkam selama ujian untuk pengawasan.</p>}
                     </div>
                     <button className="btn secondary" onClick={() => navigate('/courses')}>Ganti Mata Kuliah</button>
                 </div>
@@ -582,7 +407,7 @@ function ExamHome() {
                                     {examItem.attempt && !submitted && <button className="btn primary" onClick={() => navigate(`/attempt/${examItem.attempt.id}`)}>Lanjutkan Attempt</button>}
                                     {submitted && <button className="btn primary" onClick={() => navigate(`/result/${examItem.attempt.id}`)}>Lihat Hasil</button>}
                                     {!examItem.attempt && notYetOpen && <button className="btn primary" disabled>Belum dibuka</button>}
-                                    {!examItem.attempt && !notYetOpen && <button className="btn primary" disabled={!hasQuestions || busy === examItem.id} onClick={() => start(examItem)}>{busy === examItem.id ? 'Start...' : 'Start'}</button>}
+                                    {!examItem.attempt && !notYetOpen && <button className="btn primary" disabled={!hasQuestions || Boolean(busy)} onClick={() => start(examItem)}>{busy === examItem.id ? 'Memulai...' : 'Start'}</button>}
                                 </div>
                             </article>
                         );
@@ -607,12 +432,22 @@ function AttemptPage() {
     const pageAwayRef = useRef(false);
     const lastTabSwitchAtRef = useRef(0);
     const violationRef = useRef(false);
+    const latestAttemptRef = useRef(null);
+    const serverClockOffsetRef = useRef(0);
+    const submitInFlightRef = useRef(false);
+    const submittedRef = useRef(false);
+    const autoSubmitRetryAtRef = useRef(0);
+    const pendingSavesRef = useRef(new Set());
+    const answerQueuesRef = useRef(new Map());
+    const dirtyHotsRef = useRef(new Map());
+    const hotsTimersRef = useRef(new Map());
     const [attempt, setAttempt] = useState(null);
     const [current, setCurrent] = useState(0);
     const [saving, setSaving] = useState('');
     const [error, setError] = useState('');
     const [now, setNow] = useState(Date.now());
     const [submitting, setSubmitting] = useState(false);
+    const [autoSubmitError, setAutoSubmitError] = useState('');
     const [uploading, setUploading] = useState(false);
     const [cameraStatus, setCameraStatus] = useState({ state: 'checking', message: 'Memeriksa kamera...' });
     const [cameraBusy, setCameraBusy] = useState(false);
@@ -625,6 +460,7 @@ function AttemptPage() {
         violation: false,
         message: 'Rule person menunggu kamera aktif.',
     });
+    latestAttemptRef.current = attempt;
 
     const stopCamera = () => {
         streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -711,10 +547,30 @@ function AttemptPage() {
     };
 
     useEffect(() => {
-        api.get(`/api/attempts/${id}`).then((data) => setAttempt(data.attempt)).catch((err) => setError(err.message));
-        const interval = setInterval(() => setNow(Date.now()), 1000);
-        return () => clearInterval(interval);
+        let cancelled = false;
+        api.get(`/api/attempts/${id}`).then((data) => {
+            if (cancelled) return;
+            const serverTime = new Date(data.server_time).getTime();
+            serverClockOffsetRef.current = Number.isFinite(serverTime) ? serverTime - Date.now() : 0;
+            setNow(Date.now() + serverClockOffsetRef.current);
+            setAttempt(data.attempt);
+        }).catch((err) => { if (!cancelled) setError(err.message); });
+        const tick = () => setNow(Date.now() + serverClockOffsetRef.current);
+        const interval = setInterval(tick, 250);
+        window.addEventListener('focus', tick);
+        document.addEventListener('visibilitychange', tick);
+        return () => {
+            cancelled = true;
+            clearInterval(interval);
+            window.removeEventListener('focus', tick);
+            document.removeEventListener('visibilitychange', tick);
+            hotsTimersRef.current.forEach(clearTimeout);
+        };
     }, [id]);
+
+    useEffect(() => {
+        if (attempt && attempt.status !== 'in_progress') navigate(`/result/${id}`, { replace: true });
+    }, [attempt?.status, id]);
 
     useEffect(() => {
         if (!attempt) return undefined;
@@ -747,6 +603,7 @@ function AttemptPage() {
     const answers = attempt?.answers || [];
     const active = answers[current];
     const isAssignment = answers.length > 0 && answers.every((answer) => answer.question?.question_type === 'file_upload');
+    const location = useExamLocation(api, id, EXAM_LOCATION_ENABLED && attempt?.status === 'in_progress');
     const multipleChoiceAnswers = answers.filter((answer) => !['true_false', 'hots'].includes(answer.question?.question_type));
     const trueFalseAnswers = answers.filter((answer) => answer.question?.question_type === 'true_false');
     const hotsAnswers = answers.filter((answer) => answer.question?.question_type === 'hots');
@@ -760,7 +617,7 @@ function AttemptPage() {
         : activePhase === 'hots'
             ? hotsAnswers
             : multipleChoiceAnswers;
-    const phaseTitle = activePhase === 'true_false' ? 'Tahap True/False' : activePhase === 'hots' ? 'Tahap HOTS' : 'Tahap ABCD';
+    const phaseTitle = activePhase === 'true_false' ? 'Tahap True/False' : activePhase === 'hots' ? 'Tahap HOTS' : 'Tahap Pilihan Ganda';
     const phaseIndex = phaseAnswers.findIndex((answer) => answer.id === active?.id);
     const multipleChoiceComplete = multipleChoiceAnswers.every(answerIsFilled);
     const firstTrueFalseIndex = answers.findIndex((answer) => answer.question?.question_type === 'true_false');
@@ -771,9 +628,16 @@ function AttemptPage() {
     const cameraReady = cameraStatus.state === 'ready';
     const cameraRequired = attempt?.status === 'in_progress' && !isAssignment;
     const cameraLocked = cameraRequired && !cameraReady;
+    const locationLocked = EXAM_LOCATION_ENABLED && attempt?.status === 'in_progress' && location.status !== 'granted';
+    const controlsLocked = cameraLocked || locationLocked || submitting || remaining === 0;
     const cameraLabel = cameraReady ? 'Aktif' : cameraStatus.state === 'checking' ? 'Cek' : 'Wajib';
 
-    const ensureCameraReady = () => {
+    const ensureExamReady = () => {
+        if (locationLocked) {
+            setError(location.message || 'Izin lokasi wajib diaktifkan untuk mengerjakan ujian.');
+            return false;
+        }
+        if (submitting || remaining === 0) return false;
         if (!cameraLocked) return true;
         setCameraStatus((currentStatus) => ({
             ...currentStatus,
@@ -951,16 +815,62 @@ function AttemptPage() {
     }, [cameraReady, attempt?.status, id]);
 
     useEffect(() => {
-        if (attempt && remaining === 0 && attempt.status === 'in_progress') {
+        if (attempt && remaining === 0 && attempt.status === 'in_progress' && Date.now() >= autoSubmitRetryAtRef.current) {
             submit(true);
         }
-    }, [remaining, attempt]);
+    }, [remaining, now, attempt?.status]);
 
     const setAnswerState = (answerId, patch) => {
-        setAttempt((currentAttempt) => ({
+        const currentAttempt = latestAttemptRef.current;
+        if (!currentAttempt) return;
+        const updated = {
             ...currentAttempt,
             answers: currentAttempt.answers.map((item) => item.id === answerId ? { ...item, ...patch } : item),
-        }));
+        };
+        latestAttemptRef.current = updated;
+        setAttempt(updated);
+    };
+
+    const trackSave = (promise) => {
+        pendingSavesRef.current.add(promise);
+        const cleanup = () => pendingSavesRef.current.delete(promise);
+        promise.then(cleanup, cleanup);
+        return promise;
+    };
+
+    const queueAnswerSave = (payload) => {
+        const previous = answerQueuesRef.current.get(payload.question_id) || Promise.resolve();
+        const promise = trackSave(previous.catch(() => {}).then(() => api.post(`/api/attempts/${id}/answer`, payload)));
+        answerQueuesRef.current.set(payload.question_id, promise);
+        const cleanup = () => {
+            if (answerQueuesRef.current.get(payload.question_id) === promise) answerQueuesRef.current.delete(payload.question_id);
+        };
+        promise.then(cleanup, cleanup);
+        return promise;
+    };
+
+    const persistHotsDraft = async (questionId, text) => {
+        clearTimeout(hotsTimersRef.current.get(questionId));
+        hotsTimersRef.current.delete(questionId);
+        setSaving('Menyimpan...');
+        try {
+            await queueAnswerSave({ question_id: questionId, essay_answer: text });
+            if (dirtyHotsRef.current.get(questionId) === text) dirtyHotsRef.current.delete(questionId);
+            setSaving('Saved');
+        } catch (err) {
+            setError(err.message);
+        }
+    };
+
+    const editHotsAnswer = (answer, text) => {
+        setAnswerState(answer.id, { essay_answer: text });
+        dirtyHotsRef.current.set(answer.question_id, text);
+        clearTimeout(hotsTimersRef.current.get(answer.question_id));
+        if (remaining <= 10000) {
+            persistHotsDraft(answer.question_id, text);
+        } else {
+            hotsTimersRef.current.set(answer.question_id, setTimeout(() => persistHotsDraft(answer.question_id, text), 500));
+        }
     };
 
     const goToPhase = (phase) => {
@@ -973,11 +883,11 @@ function AttemptPage() {
 
     const choose = async (option) => {
         if (!active || attempt.status !== 'in_progress') return;
-        if (!ensureCameraReady()) return;
+        if (!ensureExamReady()) return;
         setAnswerState(active.id, { selected_option: option, selected_options: null });
         setSaving('Menyimpan...');
         try {
-            await api.post(`/api/attempts/${id}/answer`, { question_id: active.question_id, selected_option: option });
+            await queueAnswerSave({ question_id: active.question_id, selected_option: option });
             setSaving('Saved');
             const nextAnswers = answers.map((item) => item.id === active.id ? { ...item, selected_option: option, selected_options: null } : item);
             const nextMultipleChoiceComplete = nextAnswers
@@ -995,12 +905,12 @@ function AttemptPage() {
 
     const chooseTrueFalse = async (key, value) => {
         if (!active || attempt.status !== 'in_progress') return;
-        if (!ensureCameraReady()) return;
+        if (!ensureExamReady()) return;
         const selectedOptions = { ...(active.selected_options || {}), [key]: value };
         setAnswerState(active.id, { selected_option: null, selected_options: selectedOptions });
         setSaving('Menyimpan...');
         try {
-            await api.post(`/api/attempts/${id}/answer`, { question_id: active.question_id, selected_options: selectedOptions });
+            await queueAnswerSave({ question_id: active.question_id, selected_options: selectedOptions });
             setSaving('Saved');
         } catch (err) {
             setError(err.message);
@@ -1009,18 +919,13 @@ function AttemptPage() {
 
     const saveHotsAnswer = async () => {
         if (!active || attempt.status !== 'in_progress') return;
-        if (!ensureCameraReady()) return;
-        setSaving('Menyimpan...');
-        try {
-            await api.post(`/api/attempts/${id}/answer`, { question_id: active.question_id, essay_answer: active.essay_answer || '' });
-            setSaving('Saved');
-        } catch (err) {
-            setError(err.message);
-        }
+        if (!ensureExamReady()) return;
+        if (dirtyHotsRef.current.has(active.question_id)) await persistHotsDraft(active.question_id, dirtyHotsRef.current.get(active.question_id));
     };
 
     const uploadTugas = async (answer, file) => {
         if (!file || !answer || attempt.status !== 'in_progress') return;
+        if (!ensureExamReady()) return;
         if (file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) {
             setError('Berkas tugas harus berformat PDF.');
             return;
@@ -1036,7 +941,7 @@ function AttemptPage() {
             const body = new FormData();
             body.append('question_id', answer.question_id);
             body.append('file', file);
-            const data = await api.post(`/api/attempts/${id}/upload`, body);
+            const data = await trackSave(api.post(`/api/attempts/${id}/upload`, body));
             setAnswerState(answer.id, {
                 file_path: data.answer.file_path,
                 file_original_name: data.answer.file_original_name,
@@ -1052,25 +957,49 @@ function AttemptPage() {
     };
 
     const submit = async (auto = false) => {
-        if (!auto && !ensureCameraReady()) return;
+        if (submitInFlightRef.current || submittedRef.current || !latestAttemptRef.current) return;
+        if (!auto && !ensureExamReady()) return;
         const unanswered = answers.filter((answer) => !answerIsFilled(answer)).length;
         const message = unanswered > 0
             ? `Masih ada ${unanswered} soal belum lengkap. Submit ujian sekarang?`
             : 'Submit ujian sekarang?';
         if (!auto && !confirm(message)) return;
+        submitInFlightRef.current = true;
         setSubmitting(true);
+        setAutoSubmitError('');
+        let flushTimer;
+        let requestTimer;
         try {
-            await api.post(`/api/attempts/${id}/submit`);
-            navigate(`/result/${id}`);
+            const drafts = [...dirtyHotsRef.current.entries()].map(([questionId, text]) => persistHotsDraft(questionId, text));
+            await Promise.race([
+                Promise.allSettled([...drafts, ...pendingSavesRef.current]),
+                new Promise((resolve) => { flushTimer = setTimeout(resolve, 3000); }),
+            ]);
+            clearTimeout(flushTimer);
+            const controller = new AbortController();
+            requestTimer = setTimeout(() => controller.abort(), 15000);
+            await api.request(`/api/attempts/${id}/submit`, { method: 'POST', body: '{}', signal: controller.signal });
+            submittedRef.current = true;
+            navigate(`/result/${id}`, { replace: true });
         } catch (err) {
-            setError(err.message);
+            const message = err.name === 'AbortError' ? 'Koneksi belum merespons. Pengumpulan otomatis akan dicoba kembali.' : err.message;
+            setError(message);
+            if (auto) {
+                setAutoSubmitError(message);
+                autoSubmitRetryAtRef.current = Date.now() + 2000;
+            }
         } finally {
+            clearTimeout(flushTimer);
+            clearTimeout(requestTimer);
+            submitInFlightRef.current = false;
             setSubmitting(false);
         }
     };
 
     if (error && !attempt) return <div className="alert error">{error}</div>;
     if (!attempt || !active) return <div>Memuat attempt...</div>;
+
+    const countdownPopup = <AutoSubmitCountdown remaining={remaining} running={attempt.status === 'in_progress'} submitting={submitting} error={autoSubmitError} onRetry={() => submit(true)} />;
 
     if (isAssignment) {
         const closed = attempt.status !== 'in_progress' || remaining === 0;
@@ -1086,6 +1015,7 @@ function AttemptPage() {
                         <span className={`status-pill ${closed ? 'closed' : 'open'}`}>{closed ? 'Ditutup' : 'Dibuka'}</span>
                     </div>
                     <p className="muted">Batas pengumpulan: <strong>{formatDateTime(attempt.ends_at)}</strong></p>
+                    {EXAM_LOCATION_ENABLED && <ExamLocationPanel location={location} />}
                     {error && <div className="alert error">{error}</div>}
                     {closed && <div className="alert">Masa pengumpulan sudah berakhir. Berkas tidak bisa diubah lagi.</div>}
                     {answers.map((answer, index) => (
@@ -1107,7 +1037,7 @@ function AttemptPage() {
                                         className="file-input"
                                         type="file"
                                         accept="application/pdf,.pdf"
-                                        disabled={uploading}
+                                        disabled={uploading || locationLocked || submitting}
                                         onChange={(event) => {
                                             const file = event.target.files[0];
                                             event.target.value = '';
@@ -1121,16 +1051,18 @@ function AttemptPage() {
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, marginTop: 18, alignItems: 'center' }}>
                         <span className="muted">{saving === 'Saved' ? <><Check size={14} /> Tersimpan</> : saving}</span>
                         {attempt.status === 'in_progress'
-                            ? <button className="btn primary" disabled={submitting || uploading} onClick={() => submit(false)}>{allUploaded ? 'Kumpulkan & Selesai' : 'Selesai (sebagian belum diunggah)'}</button>
+                            ? <button className="btn primary" disabled={submitting || uploading || locationLocked} onClick={() => submit(false)}>{allUploaded ? 'Kumpulkan & Selesai' : 'Selesai (sebagian belum diunggah)'}</button>
                             : <button className="btn secondary" onClick={() => navigate(`/result/${id}`)}>Lihat Status</button>}
                     </div>
                 </section>
+                {countdownPopup}
             </div>
         );
     }
 
-    const mm = String(Math.floor(remaining / 60000)).padStart(2, '0');
-    const ss = String(Math.floor((remaining % 60000) / 1000)).padStart(2, '0');
+    const secondsRemaining = Math.ceil(remaining / 1000);
+    const mm = String(Math.floor(secondsRemaining / 60)).padStart(2, '0');
+    const ss = String(secondsRemaining % 60).padStart(2, '0');
     const currentNumber = phaseIndex >= 0 ? phaseIndex + 1 : current + 1;
     const proctorCountdown = proctorState.personPresent === false
         ? Math.max(0, PROCTOR_ABSENCE_LIMIT_SECONDS - (proctorState.absenceSeconds % PROCTOR_ABSENCE_LIMIT_SECONDS || PROCTOR_ABSENCE_LIMIT_SECONDS))
@@ -1189,6 +1121,7 @@ function AttemptPage() {
                     )}
                 </div>
                 <div className="stat-row"><span>Paket</span><strong>{attempt.package?.code || '-'}</strong></div>
+                {EXAM_LOCATION_ENABLED && <ExamLocationPanel location={location} />}
                 <div className="stat-row"><span>Pola acak</span><strong>{attempt.shuffle_pattern || '-'}/10</strong></div>
             </aside>
             <section className="panel">
@@ -1201,7 +1134,7 @@ function AttemptPage() {
                 </div>
                 <div className="exam-tabs">
                     <button className={`exam-tab ${activePhase === 'multiple_choice' ? 'active' : ''}`} onClick={() => goToPhase('multiple_choice')}>
-                        ABCD <span>{multipleChoiceAnswers.filter(answerIsFilled).length}/{multipleChoiceAnswers.length}</span>
+                        Pilihan Ganda <span>{multipleChoiceAnswers.filter(answerIsFilled).length}/{multipleChoiceAnswers.length}</span>
                     </button>
                     <button className={`exam-tab ${activePhase === 'true_false' ? 'active' : ''}`} disabled={trueFalseAnswers.length === 0} onClick={() => goToPhase('true_false')}>
                         True/False <span>{trueFalseAnswers.filter(answerIsFilled).length}/{trueFalseAnswers.length}</span>
@@ -1220,20 +1153,18 @@ function AttemptPage() {
                 )}
                 {error && <div className="alert error">{error}</div>}
                 {active.question?.image_url && (
-                    <figure className="question-image-box">
-                        <img src={active.question.image_url} alt={`Gambar soal ${currentNumber}`} />
-                    </figure>
+                    <QuestionIllustration key={active.question.image_url} src={active.question.image_url} title={`Ilustrasi soal ${currentNumber}`} />
                 )}
                 <p className="question-text">{active.question.question_text}</p>
                 {active.question?.question_type === 'true_false' ? (
                     <div className="tf-answer-list">
-                        {questionKeys.map((key) => (
+                        {trueFalseOptionKeys(active.question).map((key) => (
                             <div className="tf-answer-row" key={key}>
                                 <span className="option-key">{key}</span>
                                 <span>{active.question[`option_${key}`]}</span>
                                 <div className="tf-toggle">
-                                    <button disabled={cameraLocked} className={active.selected_options?.[key] === true ? 'selected' : ''} onClick={() => chooseTrueFalse(key, true)}>Benar</button>
-                                    <button disabled={cameraLocked} className={active.selected_options?.[key] === false ? 'selected' : ''} onClick={() => chooseTrueFalse(key, false)}>Salah</button>
+                                    <button disabled={controlsLocked} className={active.selected_options?.[key] === true ? 'selected' : ''} onClick={() => chooseTrueFalse(key, true)}>Benar</button>
+                                    <button disabled={controlsLocked} className={active.selected_options?.[key] === false ? 'selected' : ''} onClick={() => chooseTrueFalse(key, false)}>Salah</button>
                                 </div>
                             </div>
                         ))}
@@ -1244,12 +1175,13 @@ function AttemptPage() {
                         <textarea
                             rows="10"
                             value={active.essay_answer || ''}
-                            disabled={cameraLocked}
-                            onChange={(event) => setAnswerState(active.id, { essay_answer: event.target.value })}
+                            disabled={controlsLocked}
+                            maxLength={10000}
+                            onChange={(event) => editHotsAnswer(active, event.target.value)}
                             onBlur={saveHotsAnswer}
                             placeholder="Jelaskan analisis Anda berdasarkan gambar dan konteks soal."
                         />
-                        <button className="btn secondary" disabled={cameraLocked} onClick={saveHotsAnswer}>Simpan Jawaban HOTS</button>
+                        <button className="btn secondary" disabled={controlsLocked} onClick={saveHotsAnswer}>Simpan Jawaban HOTS</button>
                     </div>
                 ) : active.question?.question_type === 'file_upload' ? (
                     <div className="field">
@@ -1258,7 +1190,7 @@ function AttemptPage() {
                             className="file-input"
                             type="file"
                             accept="application/pdf,.pdf"
-                            disabled={cameraLocked || uploading}
+                            disabled={controlsLocked || uploading}
                             onChange={(event) => {
                                 const file = event.target.files[0];
                                 event.target.value = '';
@@ -1267,8 +1199,8 @@ function AttemptPage() {
                         />
                     </div>
                 ) : (
-                    questionKeys.map((key) => (
-                        <button key={key} disabled={cameraLocked} className={`option ${active.selected_option === key ? 'selected' : ''}`} onClick={() => choose(key)}>
+                    multipleChoiceOptionKeys(active.question).map((key) => (
+                        <button key={key} disabled={controlsLocked} className={`option ${active.selected_option === key ? 'selected' : ''}`} onClick={() => choose(key)}>
                             <span className="option-key">{key}</span>
                             <span>{active.question[`option_${key}`]}</span>
                         </button>
@@ -1295,13 +1227,14 @@ function AttemptPage() {
                         </button>
                     ))}
                 </div>
-                <div className="stat-row"><span>ABCD lengkap</span><strong>{multipleChoiceAnswers.filter(answerIsFilled).length}/{multipleChoiceAnswers.length}</strong></div>
+                <div className="stat-row"><span>Pilihan Ganda lengkap</span><strong>{multipleChoiceAnswers.filter(answerIsFilled).length}/{multipleChoiceAnswers.length}</strong></div>
                 <div className="stat-row"><span>T/F lengkap</span><strong>{trueFalseAnswers.filter(answerIsFilled).length}/{trueFalseAnswers.length}</strong></div>
                 <div className="stat-row"><span>HOTS lengkap</span><strong>{hotsAnswers.filter(answerIsFilled).length}/{hotsAnswers.length}</strong></div>
-                <button className="btn danger" style={{ width: '100%', marginTop: 18 }} disabled={submitting || cameraLocked} onClick={() => submit(false)}>
+                <button className="btn danger" style={{ width: '100%', marginTop: 18 }} disabled={controlsLocked} onClick={() => submit(false)}>
                     {submitting ? 'Submit...' : 'Submit'}
                 </button>
             </aside>
+            {countdownPopup}
         </div>
     );
 }
@@ -1320,7 +1253,7 @@ function ResultPage() {
 
     const answers = data.attempt.answers || [];
     const groups = [
-        { key: 'multiple_choice', label: 'Pilihan Ganda (ABCD)', match: (type) => ! ['true_false', 'hots', 'file_upload'].includes(type) },
+        { key: 'multiple_choice', label: 'Pilihan Ganda', match: (type) => ! ['true_false', 'hots', 'file_upload'].includes(type) },
         { key: 'true_false', label: 'True / False', match: (type) => type === 'true_false' },
         { key: 'hots', label: 'HOTS (Esai)', match: (type) => type === 'hots' },
         { key: 'file_upload', label: 'Tugas (PDF)', match: (type) => type === 'file_upload' },
@@ -1429,6 +1362,8 @@ function AdminMaster() {
             student.nrp,
             student.email,
             student.class_name,
+            student.admission_year,
+            studentClassLabel(student),
         ].some((value) => String(value || '').toLowerCase().includes(keyword)));
     }, [data?.students, studentFilter]);
 
@@ -1560,8 +1495,8 @@ function AdminMaster() {
                     </div>
                     <div className="class-list">
                         {(data?.classes || []).map((item) => (
-                            <div className="class-item" key={item.name}>
-                                <strong>{item.name}</strong>
+                            <div className="class-item" key={JSON.stringify([item.name, item.admission_year])}>
+                                <strong>{item.label || formatClassLabel(item.name, item.admission_year)}</strong>
                                 <span>{item.student_count} mahasiswa</span>
                             </div>
                         ))}
@@ -1575,7 +1510,7 @@ function AdminMaster() {
                             <h2>Mahasiswa</h2>
                             <p className="muted">{filteredStudents.length} dari {data?.students?.length || 0} mahasiswa tampil.</p>
                         </div>
-                        <input className="search-input" value={studentFilter} onChange={(event) => setStudentFilter(event.target.value)} placeholder="Cari nama, NRP, kelas..." />
+                        <input className="search-input" value={studentFilter} onChange={(event) => setStudentFilter(event.target.value)} placeholder="Cari nama, NRP, kelas, angkatan..." />
                     </div>
                     <div className="table-wrap master-student-table">
                         <table>
@@ -1584,6 +1519,7 @@ function AdminMaster() {
                                     <th>NRP</th>
                                     <th>Nama</th>
                                     <th>Kelas</th>
+                                    <th>Angkatan / tahun ajaran</th>
                                     <th>Email</th>
                                 </tr>
                             </thead>
@@ -1592,11 +1528,12 @@ function AdminMaster() {
                                     <tr key={student.id}>
                                         <td>{student.nrp || '-'}</td>
                                         <td>{student.name}</td>
-                                        <td>{student.class_name || '-'}</td>
+                                        <td>{studentClassLabel(student)}</td>
+                                        <td>{student.admission_year_label || academicYearLabel(student.admission_year)}</td>
                                         <td>{student.email || '-'}</td>
                                     </tr>
                                 ))}
-                                {data && filteredStudents.length === 0 && <tr><td colSpan="4">Mahasiswa tidak ditemukan.</td></tr>}
+                                {data && filteredStudents.length === 0 && <tr><td colSpan="5">Mahasiswa tidak ditemukan.</td></tr>}
                             </tbody>
                         </table>
                     </div>
@@ -1649,6 +1586,7 @@ function AdminReport() {
     const courses = report?.meta?.courses || [];
     const exams = (report?.meta?.exams || []).filter((exam) => !filters.course_id || String(exam.course_id) === String(filters.course_id));
     const classes = report?.meta?.classes || [];
+    const classLabels = report?.meta?.class_labels || {};
     const summary = report?.summary || {};
     const studentResults = report?.student_results || [];
     const notAttempted = report?.not_attempted || [];
@@ -1657,7 +1595,7 @@ function AdminReport() {
     const studentColumns = [
         { key: 'name', label: 'Nama', type: 'text', value: (a) => a.student?.name },
         { key: 'nrp', label: 'NRP', type: 'text', value: (a) => a.student?.nrp },
-        { key: 'class_name', label: 'Kelas', type: 'text', value: (a) => a.student?.class_name },
+        { key: 'class_name', label: 'Kelas', type: 'text', value: (a) => studentClassLabel(a.student) },
         { key: 'course', label: 'Mata Kuliah', type: 'text', value: (a) => a.course },
         { key: 'exam', label: 'Ujian', type: 'text', value: (a) => a.exam },
         { key: 'package', label: 'Paket', type: 'text', value: (a) => a.package },
@@ -1666,13 +1604,14 @@ function AdminReport() {
         { key: 'started_at', label: 'Waktu Mulai', type: 'text', value: (a) => a.started_at },
         { key: 'submitted_at', label: 'Waktu Selesai', type: 'text', value: (a) => a.submitted_at },
         { key: 'score', label: 'Skor', type: 'number', value: (a) => a.score },
-        { key: 'multiple_choice_score', label: 'ABCD', type: 'number', value: (a) => a.category_scores?.multiple_choice?.percentage },
+        { key: 'multiple_choice_score', label: 'Pilihan Ganda', type: 'number', value: (a) => a.category_scores?.multiple_choice?.percentage },
         { key: 'true_false_score', label: 'T/F', type: 'number', value: (a) => a.category_scores?.true_false?.percentage },
         { key: 'manual_score', label: 'HOTS/Tugas', type: 'number', value: (a) => a.category_scores?.manual?.percentage },
         { key: 'percentage', label: 'Nilai', type: 'number', value: (a) => a.percentage },
         { key: 'letter_grade', label: 'Grade', type: 'text', value: (a) => a.letter_grade },
         { key: 'proctor_warnings', label: 'Warning', type: 'number', value: (a) => a.proctor_warnings },
         { key: 'proctor_violation', label: 'Proctor', type: 'number', value: (a) => (a.proctor_violation ? 1 : 0) },
+        { key: 'location', label: 'Lokasi ujian', type: 'text', value: (a) => a.location?.status || 'not_recorded' },
     ];
 
     const toggleSort = (key) => {
@@ -1734,7 +1673,7 @@ function AdminReport() {
     const notAttemptedColumns = [
         { key: 'name', label: 'Nama', type: 'text', value: (s) => s.name },
         { key: 'nrp', label: 'NRP', type: 'text', value: (s) => s.nrp },
-        { key: 'class_name', label: 'Kelas', type: 'text', value: (s) => s.class_name },
+        { key: 'class_name', label: 'Kelas', type: 'text', value: (s) => studentClassLabel(s) },
         { key: 'has_logged_in', label: 'Sudah Login', type: 'number', value: (s) => (s.has_logged_in ? 1 : 0) },
     ];
 
@@ -1802,7 +1741,7 @@ function AdminReport() {
                         <label>Kelas</label>
                         <select value={filters.class_name} onChange={(event) => changeFilter('class_name', event.target.value)}>
                             <option value="">Semua kelas</option>
-                            {classes.map((className) => <option key={className} value={className}>{className}</option>)}
+                            {classes.map((className) => <option key={className} value={className}>{classLabels[className] || className}</option>)}
                         </select>
                     </div>
                 </div>
@@ -1883,7 +1822,7 @@ function AdminReport() {
                                             <td>{index + 1}</td>
                                             <td className="name-cell">{(attempt.student?.name || '').trim() || '-'}</td>
                                             <td>{(attempt.student?.nrp || '').trim() || '-'}</td>
-                                            <td>{attempt.student?.class_name || '-'}</td>
+                                            <td>{studentClassLabel(attempt.student)}</td>
                                             <td>{attempt.course || '-'}</td>
                                             <td>{attempt.exam || '-'}</td>
                                             <td>{attempt.package || '-'}</td>
@@ -1899,6 +1838,7 @@ function AdminReport() {
                                             <td><span className="badge">{attempt.letter_grade || '-'}</span></td>
                                             <td>{attempt.proctor_warnings || 0}/{PROCTOR_WARNING_LIMIT}</td>
                                             <td>{attempt.proctor_violation ? <span className="badge badge-warn">Pelanggaran</span> : <span className="badge">Aman</span>}</td>
+                                            <td><AttemptLocationSummary location={attempt.location} attemptId={attempt.id} api={api} /></td>
                                             <td>{attempt.status !== 'in_progress'
                                                 ? <Link className="btn secondary mini" to={`/result/${attempt.id}`}>Lihat jawaban</Link>
                                                 : <span className="muted">-</span>}</td>
@@ -1999,7 +1939,7 @@ function AdminReport() {
                                             <td>{index + 1}</td>
                                             <td className="name-cell">{(student.name || '').trim() || '-'}</td>
                                             <td>{(student.nrp || '').trim() || '-'}</td>
-                                            <td>{(student.class_name || '').trim() || '-'}</td>
+                                            <td>{studentClassLabel(student)}</td>
                                             <td>
                                                 {student.has_logged_in
                                                     ? <span className="badge">Sudah login</span>
@@ -2092,15 +2032,25 @@ const emptyQuestionForm = {
     option_b: '',
     option_c: '',
     option_d: '',
+    option_e: '',
     correct_option: 'a',
     correct_options: { a: false, b: false, c: false, d: false },
     explanation: '',
 };
 
 const questionKeys = ['a', 'b', 'c', 'd'];
+const multipleChoiceKeys = ['a', 'b', 'c', 'd', 'e'];
+
+function multipleChoiceOptionKeys(question) {
+    return multipleChoiceKeys.filter((key) => String(question?.[`option_${key}`] ?? '').trim());
+}
+
+function trueFalseOptionKeys(question) {
+    return questionKeys.filter((key) => String(question?.[`option_${key}`] || '').trim());
+}
 const questionTypeOptions = [
-    { type: 'multiple_choice', label: 'ABCD', title: 'Soal ABCD', helper: 'Pilihan A-D dengan satu kunci jawaban.' },
-    { type: 'true_false', label: 'T/F', title: 'Soal True/False', helper: 'Pernyataan A-D dengan kunci benar/salah.' },
+    { type: 'multiple_choice', label: 'Pilihan Ganda', title: 'Soal Pilihan Ganda', helper: 'Empat atau lima pilihan (A–E) dengan satu kunci jawaban; opsi E boleh dikosongkan.' },
+    { type: 'true_false', label: 'T/F', title: 'Soal True/False', helper: 'Satu hingga empat pernyataan dengan kunci benar/salah; isi A terlebih dahulu.' },
     { type: 'hots', label: 'HOTS', title: 'Soal HOTS', helper: 'Uraian bergambar untuk analisis tingkat tinggi.' },
     { type: 'file_upload', label: 'Tugas', title: 'Upload Tugas (PDF)', helper: 'Mahasiswa mengumpulkan satu berkas PDF, dinilai manual.' },
 ];
@@ -2110,7 +2060,7 @@ function normalizeQuestionType(type) {
 }
 
 function questionTypeLabel(type) {
-    return questionTypeOptions.find((item) => item.type === normalizeQuestionType(type))?.label || 'ABCD';
+    return questionTypeOptions.find((item) => item.type === normalizeQuestionType(type))?.label || 'Pilihan Ganda';
 }
 
 function questionTypeMeta(type) {
@@ -2130,7 +2080,8 @@ function answerIsFilled(answer) {
     if (answer.question?.question_type === 'true_false') {
         const selected = answer.selected_options || {};
 
-        return questionKeys.every((key) => typeof selected[key] === 'boolean');
+        const keys = trueFalseOptionKeys(answer.question);
+        return keys.length > 0 && keys.every((key) => typeof selected[key] === 'boolean');
     }
 
     return Boolean(answer.selected_option);
@@ -2150,7 +2101,7 @@ function answerDisplay(answer) {
     if (answer.question?.question_type === 'true_false') {
         const selected = answer.selected_options || {};
 
-        return questionKeys
+        return trueFalseOptionKeys(answer.question)
             .map((key) => `${key.toUpperCase()}: ${typeof selected[key] === 'boolean' ? (selected[key] ? 'Benar' : 'Salah') : '-'}`)
             .join(', ');
     }
@@ -2158,8 +2109,18 @@ function answerDisplay(answer) {
     return answer.selected_option || '-';
 }
 
-function questionClassLabel(className) {
-    return className || 'Umum';
+function formatClassLabel(className, year, fallback = '-') {
+    const name = String(className || '').trim();
+    if (!name) return fallback;
+    return year == null || year === '' ? name : `${name} ${academicYearLabel(year)}`;
+}
+
+function studentClassLabel(student) {
+    return student?.class_label || formatClassLabel(student?.class_name, student?.admission_year);
+}
+
+function questionClassLabel(className, classLabels = {}) {
+    return classLabels[className] || className || 'Umum';
 }
 
 function AdminGrading() {
@@ -2265,7 +2226,7 @@ function AdminGrading() {
                 </div>
                 <div className="table-wrap">
                     <table>
-                        <thead><tr><th>#</th><th>Nama</th><th>NRP</th><th>Ujian</th><th>Paket</th><th>Status</th><th>Skor</th><th>Grade</th><th>Koreksi</th></tr></thead>
+                        <thead><tr><th>#</th><th>Nama</th><th>NRP</th><th>Ujian</th><th>Paket</th><th>Status</th><th>Skor</th><th>Grade</th><th>Lokasi ujian</th><th>Koreksi</th></tr></thead>
                         <tbody>
                             {gradable.map((attempt, rowIndex) => {
                                 const submissions = attempt.answers || [];
@@ -2282,6 +2243,7 @@ function AdminGrading() {
                                             <td><span className={`status-pill mini ${attempt.status === 'submitted' ? 'open' : attempt.status === 'in_progress' ? 'scheduled' : 'closed'}`}>{attempt.status}</span></td>
                                             <td>{attempt.score}/{attempt.total_questions}</td>
                                             <td>{attempt.letter_grade || '-'}</td>
+                                            <td><AttemptLocationSummary location={{ ...attempt.latest_located_point, status: attempt.latest_location?.status || 'not_recorded' }} attemptId={attempt.id} api={api} /></td>
                                             <td>
                                                 <button className="btn secondary mini" onClick={() => toggleGrading(attempt)}>
                                                     {expanded ? 'Tutup' : `Nilai (${submissions.length})`}
@@ -2294,10 +2256,11 @@ function AdminGrading() {
                                             const scored = answer.manual_score != null;
                                             return (
                                             <tr key={answer.id} className="grade-row">
-                                                <td colSpan="9">
+                                                <td colSpan="10">
                                                     <div className="grade-card">
                                                         <div className="grade-q">
                                                             <span className="badge">{questionTypeLabel(answer.question?.question_type)}</span> <strong>{answer.question?.question_text || '-'}</strong>
+                                                            {answer.question?.image_url && <QuestionIllustration src={answer.question.image_url} title="Ilustrasi untuk koreksi" />}
                                                             {answer.question?.question_type === 'hots' ? (
                                                                 <div className="grade-essay">
                                                                     {(answer.essay_answer || '').trim() || 'Belum dijawab mahasiswa.'}
@@ -2331,11 +2294,116 @@ function AdminGrading() {
                                     </React.Fragment>
                                 );
                             })}
-                            {gradable.length === 0 && <tr><td colSpan="9">{onlyPending ? 'Tidak ada jawaban yang belum dinilai.' : 'Belum ada jawaban HOTS atau tugas untuk dikoreksi.'}</td></tr>}
+                            {gradable.length === 0 && <tr><td colSpan="10">{onlyPending ? 'Tidak ada jawaban yang belum dinilai.' : 'Belum ada jawaban HOTS atau tugas untuk dikoreksi.'}</td></tr>}
                         </tbody>
                     </table>
                 </div>
             </section>
+        </div>
+    );
+}
+
+function AdminExamList({ exams, classes, classLabels, selectedExamId, onSelect }) {
+    const [search, setSearch] = useState('');
+    const [classFilter, setClassFilter] = useState('__all');
+    const [statusFilter, setStatusFilter] = useState('');
+    const [page, setPage] = useState(1);
+    const pageSize = 5;
+    const query = search.trim().toLocaleLowerCase('id-ID');
+    const filteredExams = exams.filter((exam) => {
+        const searchableText = [exam.title, exam.course?.name, questionClassLabel(exam.class_name, classLabels)].join(' ').toLocaleLowerCase('id-ID');
+        return (!query || searchableText.includes(query))
+            && (classFilter === '__all' || (exam.class_name || '') === classFilter)
+            && (!statusFilter || examStatus(exam).className === statusFilter);
+    });
+    const pageCount = Math.max(1, Math.ceil(filteredExams.length / pageSize));
+    const currentPage = Math.min(page, pageCount);
+    const start = (currentPage - 1) * pageSize;
+    const visibleExams = filteredExams.slice(start, start + pageSize);
+    const selectedExam = exams.find((exam) => String(exam.id) === String(selectedExamId));
+    const selectedIsVisible = visibleExams.some((exam) => String(exam.id) === String(selectedExamId));
+    const hasFilters = Boolean(search || classFilter !== '__all' || statusFilter);
+    const classOptions = [...new Set([...classes, ...exams.map((exam) => exam.class_name).filter(Boolean)])].sort();
+
+    const resetFilters = () => {
+        setSearch('');
+        setClassFilter('__all');
+        setStatusFilter('');
+        setPage(1);
+    };
+
+    const showSelectedExam = () => {
+        resetFilters();
+        const index = exams.findIndex((exam) => String(exam.id) === String(selectedExamId));
+        setPage(Math.floor(Math.max(0, index) / pageSize) + 1);
+    };
+
+    return (
+        <div className="exam-browser">
+            <div className="compact-head">
+                <h2>Daftar Ujian</h2>
+                <span>{exams.length}</span>
+            </div>
+            <div className="field exam-search">
+                <label htmlFor="admin-exam-search">Cari ujian</label>
+                <div className="exam-search-control">
+                    <Search size={17} aria-hidden="true" />
+                    <input id="admin-exam-search" type="search" placeholder="Judul, mata kuliah, atau kelas" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
+                </div>
+            </div>
+            <div className="exam-filter-grid">
+                <div className="field">
+                    <label htmlFor="admin-exam-class">Kelas</label>
+                    <select id="admin-exam-class" value={classFilter} onChange={(event) => { setClassFilter(event.target.value); setPage(1); }}>
+                        <option value="__all">Semua kelas</option>
+                        <option value="">Umum</option>
+                        {classOptions.map((className) => <option key={className} value={className}>{classLabels[className] || className}</option>)}
+                    </select>
+                </div>
+                <div className="field">
+                    <label htmlFor="admin-exam-status">Status</label>
+                    <select id="admin-exam-status" value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}>
+                        <option value="">Semua status</option>
+                        <option value="open">Sedang dibuka</option>
+                        <option value="scheduled">Terjadwal</option>
+                        <option value="closed">Ditutup</option>
+                    </select>
+                </div>
+            </div>
+            <div className="exam-results-bar">
+                <span role="status">{filteredExams.length ? `${start + 1}–${Math.min(start + pageSize, filteredExams.length)} dari ${filteredExams.length} ujian` : '0 ujian'}</span>
+                {hasFilters && <button type="button" className="exam-text-button" onClick={resetFilters}>Reset filter</button>}
+            </div>
+            <div className="exam-list" aria-label="Pilih ujian">
+                {visibleExams.map((exam) => {
+                    const status = examStatus(exam);
+                    const selected = String(exam.id) === String(selectedExamId);
+                    return (
+                        <button key={exam.id} type="button" className={`exam-list-item ${selected ? 'active' : ''}`} aria-pressed={selected} onClick={() => onSelect(String(exam.id))}>
+                            <span className="exam-list-heading">
+                                <strong title={exam.title}>{exam.title}</strong>
+                                {selected && <Check size={16} aria-hidden="true" />}
+                            </span>
+                            <small className="exam-list-course" title={exam.course?.name}>{exam.course?.name || '-'}</small>
+                            <span className="exam-list-meta"><small>Kelas {questionClassLabel(exam.class_name, classLabels)} · {exam.questions_per_student ?? exam.questions_count ?? 0} soal{exam.randomize_per_student ? ' / mahasiswa' : ''}</small><span className={`status-pill mini ${status.className}`}>{status.label}</span></span>
+                        </button>
+                    );
+                })}
+                {!visibleExams.length && <div className="empty-state">{exams.length ? 'Tidak ada ujian yang cocok. Coba kata kunci atau filter lain.' : 'Belum ada ujian. Buka Buat Ujian untuk menambahkan.'}</div>}
+            </div>
+            {filteredExams.length > pageSize && (
+                <nav className="exam-pagination" aria-label="Halaman daftar ujian">
+                    <button type="button" className="btn secondary" aria-label="Halaman ujian sebelumnya" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}><ChevronLeft size={17} /></button>
+                    <span>Halaman {currentPage} / {pageCount}</span>
+                    <button type="button" className="btn secondary" aria-label="Halaman ujian berikutnya" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}><ChevronRight size={17} /></button>
+                </nav>
+            )}
+            {selectedExam && !selectedIsVisible && (
+                <div className="exam-selection-note">
+                    <span>Terpilih: <strong>{selectedExam.title}</strong></span>
+                    <button type="button" className="exam-text-button" onClick={showSelectedExam}>Tampilkan</button>
+                </div>
+            )}
         </div>
     );
 }
@@ -2347,9 +2415,10 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
     const [exams, setExams] = useState([]);
     const [courses, setCourses] = useState([]);
     const [classes, setClasses] = useState([]);
+    const [classLabels, setClassLabels] = useState({});
     const [selectedExamId, setSelectedExamId] = useState('');
-    const [examForm, setExamForm] = useState({ course_id: '', title: '', class_name: '', duration_minutes: 60, multiple_choice_count: 0, true_false_count: 0, hots_count: 0, is_active: true, weighted_scoring: false, opens_at: '', closes_at: '' });
-    const [settings, setSettings] = useState({ course_id: '', title: '', class_name: '', duration_minutes: 60, is_active: true, weighted_scoring: false, opens_at: '', closes_at: '' });
+    const [examForm, setExamForm] = useState({ course_id: '', title: '', class_name: '', duration_minutes: 60, multiple_choice_count: 0, true_false_count: 0, hots_count: 0, randomize_per_student: true, shuffle_choice_options: true, source_exam_id: '', is_active: true, weighted_scoring: false, opens_at: '', closes_at: '' });
+    const [settings, setSettings] = useState({ course_id: '', title: '', class_name: '', duration_minutes: 60, is_active: true, weighted_scoring: false, shuffle_choice_options: false, opens_at: '', closes_at: '' });
     const [resetClass, setResetClass] = useState('');
     const [questions, setQuestions] = useState([]);
     const [questionForm, setQuestionForm] = useState(emptyQuestionForm);
@@ -2363,6 +2432,7 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
         setExams(data.exams || []);
         setCourses(data.courses || []);
         setClasses(data.classes || []);
+        setClassLabels(data.class_labels || {});
         setSelectedExamId((current) => current || String(data.exams?.[0]?.id || ''));
     });
 
@@ -2403,10 +2473,11 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
             duration_minutes: selectedExam.duration_minutes || 60,
             is_active: Boolean(selectedExam.is_active),
             weighted_scoring: Boolean(selectedExam.weighted_scoring),
+            shuffle_choice_options: Boolean(selectedExam.shuffle_choice_options),
             opens_at: toDatetimeLocal(selectedExam.opens_at),
             closes_at: toDatetimeLocal(selectedExam.closes_at),
         });
-    }, [selectedExamId, selectedExam?.duration_minutes, selectedExam?.is_active, selectedExam?.weighted_scoring, selectedExam?.opens_at, selectedExam?.closes_at]);
+    }, [selectedExamId, selectedExam?.duration_minutes, selectedExam?.is_active, selectedExam?.weighted_scoring, selectedExam?.shuffle_choice_options, selectedExam?.opens_at, selectedExam?.closes_at]);
 
     useEffect(() => {
         setActiveQuestionType('multiple_choice');
@@ -2427,7 +2498,7 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
         body.append('file', file);
         if (importClass) body.append('class_name', importClass);
         const data = await api.post('/api/admin/questions/import', body);
-        setMessage(`${data.message} Target: ${questionClassLabel(importClass)}. Total soal: ${data.question_count}.`);
+        setMessage(`${data.message} Target: ${questionClassLabel(importClass, classLabels)}. Total soal: ${data.question_count}.`);
         await Promise.all([loadExams(), loadQuestions()]);
     };
 
@@ -2441,6 +2512,7 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
                 course_id: Number(examForm.course_id),
                 class_name: examForm.class_name || null,
                 duration_minutes: Number(examForm.duration_minutes || 60),
+                source_exam_id: examForm.source_exam_id ? Number(examForm.source_exam_id) : null,
                 multiple_choice_count: Number(examForm.multiple_choice_count || 0),
                 true_false_count: Number(examForm.true_false_count || 0),
                 hots_count: Number(examForm.hots_count || 0),
@@ -2448,7 +2520,7 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
                 closes_at: examForm.closes_at || null,
             });
             setMessage(data.message);
-            setExamForm({ course_id: examForm.course_id, title: '', class_name: examForm.class_name, duration_minutes: 60, multiple_choice_count: 0, true_false_count: 0, hots_count: 0, is_active: true, weighted_scoring: false, opens_at: '', closes_at: '' });
+            setExamForm({ course_id: examForm.course_id, title: '', class_name: examForm.class_name, duration_minutes: 60, multiple_choice_count: 0, true_false_count: 0, hots_count: 0, randomize_per_student: true, shuffle_choice_options: true, source_exam_id: '', is_active: true, weighted_scoring: false, opens_at: '', closes_at: '' });
             await loadExams();
             setSelectedExamId(String(data.exam.id));
         } catch (err) {
@@ -2470,6 +2542,7 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
                 duration_minutes: Number(settings.duration_minutes || 60),
                 is_active: nextActive,
                 weighted_scoring: settings.weighted_scoring,
+                shuffle_choice_options: settings.shuffle_choice_options,
                 opens_at: settings.opens_at || null,
                 closes_at: settings.closes_at || null,
             });
@@ -2541,6 +2614,7 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
             option_b: question.option_b || '',
             option_c: question.option_c || '',
             option_d: question.option_d || '',
+            option_e: question.option_e || '',
             correct_option: question.correct_option || 'a',
             correct_options: question.correct_options || { a: false, b: false, c: false, d: false },
             explanation: question.explanation || '',
@@ -2638,92 +2712,89 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
 
             <div className="admin-main-grid">
                 <aside className="panel admin-rail">
-                    <div className="compact-head">
-                        <h2>Daftar Ujian</h2>
-                        <span>{exams.length}</span>
-                    </div>
-                    <div className="exam-list">
-                        {exams.map((exam) => {
-                            const status = examStatus(exam);
-                            return (
-                                <button
-                                    key={exam.id}
-                                    className={`exam-list-item ${String(exam.id) === String(selectedExamId) ? 'active' : ''}`}
-                                    onClick={() => setSelectedExamId(String(exam.id))}
-                                >
-                                    <span>
-                                        <strong>{exam.title}</strong>
-                                        <small>{exam.course?.name || '-'} | Kelas {questionClassLabel(exam.class_name)} | {exam.questions_count} soal</small>
-                                    </span>
-                                    <i className={`status-dot ${status.className}`} />
-                                </button>
-                            );
-                        })}
-                    </div>
-
-                    <form className="import-box" onSubmit={createExam}>
-                        <h3>Buat Ujian</h3>
-                        <div className="field">
-                            <label>Mata Kuliah</label>
-                            <select value={examForm.course_id} onChange={(event) => setExamForm({ ...examForm, course_id: event.target.value })} required>
-                                <option value="">Pilih mata kuliah</option>
-                                {courses.map((course) => <option key={course.id} value={course.id}>{course.name}</option>)}
-                            </select>
-                        </div>
-                        <div className="field">
-                            <label>Target Kelas</label>
-                            <select value={examForm.class_name} onChange={(event) => setExamForm({ ...examForm, class_name: event.target.value })}>
-                                <option value="">Umum / semua kelas</option>
-                                {classes.map((className) => <option key={className} value={className}>{className}</option>)}
-                            </select>
-                        </div>
-                        <div className="field">
-                            <label>Judul Ujian</label>
-                            <input value={examForm.title} onChange={(event) => setExamForm({ ...examForm, title: event.target.value })} placeholder="Quiz Desain Web Kelas A" required />
-                        </div>
-                        <div className="field">
-                            <label>Durasi</label>
-                            <input type="number" min="1" max="300" value={examForm.duration_minutes} onChange={(event) => setExamForm({ ...examForm, duration_minutes: event.target.value })} required />
-                        </div>
-                        <div className="field">
-                            <label>Ambil ABCD dari Bank</label>
-                            <input type="number" min="0" max="500" value={examForm.multiple_choice_count} onChange={(event) => setExamForm({ ...examForm, multiple_choice_count: event.target.value })} />
-                        </div>
-                        <div className="field">
-                            <label>Ambil T/F dari Bank</label>
-                            <input type="number" min="0" max="500" value={examForm.true_false_count} onChange={(event) => setExamForm({ ...examForm, true_false_count: event.target.value })} />
-                        </div>
-                        <div className="field">
-                            <label>Ambil HOTS dari Bank</label>
-                            <input type="number" min="0" max="500" value={examForm.hots_count} onChange={(event) => setExamForm({ ...examForm, hots_count: event.target.value })} />
-                        </div>
-                        <label className="check-row compact">
-                            <input type="checkbox" checked={examForm.weighted_scoring} onChange={(event) => setExamForm({ ...examForm, weighted_scoring: event.target.checked })} />
-                            <span>Penilaian berbobot: (ABCD + T/F) 50% &amp; HOTS 50%</span>
-                        </label>
-                        <p className="muted compact-note">Isi 0 jika ujian dibuat kosong lalu soal dimasukkan lewat Import Soal. Bila bobot dimatikan, tiap soal bernilai 1 poin sama rata.</p>
-                        <button className="btn primary" disabled={busy === 'exam-create'}><Plus size={17} /> Buat Ujian</button>
-                    </form>
-
-                    <form className="import-box" onSubmit={upload}>
-                        <h3>Import Soal</h3>
-                        <div className="field">
-                            <label>Target Kelas</label>
-                            <select value={importClass} onChange={(event) => setImportClass(event.target.value)}>
-                                <option value="">Umum / semua kelas</option>
-                                {classes.map((className) => <option key={className} value={className}>{className}</option>)}
-                            </select>
-                        </div>
-                        <input className="file-input" type="file" accept="application/json,.json" onChange={(e) => setFile(e.target.files[0])} />
-                        <button className="btn primary"><FileUp size={17} /> Import JSON</button>
-                    </form>
+                    <AdminExamList exams={exams} classes={classes} classLabels={classLabels} selectedExamId={selectedExamId} onSelect={setSelectedExamId} />
+                    <details className="admin-tool-disclosure">
+                        <summary><Plus size={17} aria-hidden="true" /><span>Buat Ujian</span><ChevronDown size={17} className="disclosure-chevron" aria-hidden="true" /></summary>
+                        <form className="import-box" onSubmit={createExam}>
+                            <div className="field">
+                                <label>Mata Kuliah</label>
+                                <select value={examForm.course_id} onChange={(event) => setExamForm({ ...examForm, course_id: event.target.value, source_exam_id: '' })} required>
+                                    <option value="">Pilih mata kuliah</option>
+                                    {courses.map((course) => <option key={course.id} value={course.id}>{course.name}</option>)}
+                                </select>
+                            </div>
+                            <div className="field">
+                                <label>Target Kelas</label>
+                                <select value={examForm.class_name} onChange={(event) => setExamForm({ ...examForm, class_name: event.target.value })}>
+                                    <option value="">Umum / semua kelas</option>
+                                    {classes.map((className) => <option key={className} value={className}>{classLabels[className] || className}</option>)}
+                                </select>
+                            </div>
+                            <div className="field">
+                                <label>Judul Ujian</label>
+                                <input value={examForm.title} onChange={(event) => setExamForm({ ...examForm, title: event.target.value })} placeholder="Quiz Desain Web Kelas A" required />
+                            </div>
+                            <div className="field">
+                                <label>Durasi</label>
+                                <input type="number" min="1" max="300" value={examForm.duration_minutes} onChange={(event) => setExamForm({ ...examForm, duration_minutes: event.target.value })} required />
+                            </div>
+                            <div className="field">
+                                <label htmlFor="source-bank">Sumber bank soal</label>
+                                <select id="source-bank" value={examForm.source_exam_id} onChange={(event) => setExamForm({ ...examForm, source_exam_id: event.target.value })}>
+                                    <option value="">Semua bank pada mata kuliah</option>
+                                    {exams.filter((exam) => String(exam.course_id) === String(examForm.course_id)).map((exam) => <option key={exam.id} value={exam.id}>{exam.title}</option>)}
+                                </select>
+                            </div>
+                            <div className="field">
+                                <label>{examForm.randomize_per_student ? 'Pilihan ganda per mahasiswa' : 'Ambil Pilihan Ganda dari Bank'}</label>
+                                <input type="number" min="0" max="500" value={examForm.multiple_choice_count} onChange={(event) => setExamForm({ ...examForm, multiple_choice_count: event.target.value })} />
+                            </div>
+                            <div className="field">
+                                <label>{examForm.randomize_per_student ? 'T/F per mahasiswa' : 'Ambil T/F dari Bank'}</label>
+                                <input type="number" min="0" max="500" value={examForm.true_false_count} onChange={(event) => setExamForm({ ...examForm, true_false_count: event.target.value })} />
+                            </div>
+                            <div className="field">
+                                <label>{examForm.randomize_per_student ? 'HOTS per mahasiswa' : 'Ambil HOTS dari Bank'}</label>
+                                <input type="number" min="0" max="500" value={examForm.hots_count} onChange={(event) => setExamForm({ ...examForm, hots_count: event.target.value })} />
+                            </div>
+                            <label className="check-row compact">
+                                <input type="checkbox" checked={examForm.randomize_per_student} onChange={(event) => setExamForm({ ...examForm, randomize_per_student: event.target.checked })} />
+                                <span>Acak soal per mahasiswa</span>
+                            </label>
+                            <p className="muted compact-note">Setiap mahasiswa mendapat jumlah soal di atas dari kumpulan bank terpilih. Gunakan kumpulan yang lebih besar agar kombinasi berbeda; sebagian soal boleh sama.</p>
+                            <label className="check-row compact">
+                                <input type="checkbox" checked={examForm.shuffle_choice_options} onChange={(event) => setExamForm({ ...examForm, shuffle_choice_options: event.target.checked })} />
+                                <span>Acak pilihan jawaban A–E</span>
+                            </label>
+                            <label className="check-row compact">
+                                <input type="checkbox" checked={examForm.weighted_scoring} onChange={(event) => setExamForm({ ...examForm, weighted_scoring: event.target.checked })} />
+                                <span>Penilaian berbobot: (Pilihan Ganda + T/F) 50% &amp; HOTS 50%</span>
+                            </label>
+                            <p className="muted compact-note">Isi 0 jika ujian dibuat kosong lalu soal dimasukkan lewat Import Soal. Bila bobot dimatikan, tiap soal bernilai 1 poin sama rata.</p>
+                            <button className="btn primary" disabled={busy === 'exam-create'}><Plus size={17} /> Buat Ujian</button>
+                        </form>
+                    </details>
+                    <details className="admin-tool-disclosure">
+                        <summary><FileUp size={17} aria-hidden="true" /><span>Import Soal</span><ChevronDown size={17} className="disclosure-chevron" aria-hidden="true" /></summary>
+                        <form className="import-box" onSubmit={upload}>
+                            <div className="field">
+                                <label>Target Kelas</label>
+                                <select value={importClass} onChange={(event) => setImportClass(event.target.value)}>
+                                    <option value="">Umum / semua kelas</option>
+                                    {classes.map((className) => <option key={className} value={className}>{classLabels[className] || className}</option>)}
+                                </select>
+                            </div>
+                            <input className="file-input" type="file" accept="application/json,.json" onChange={(e) => setFile(e.target.files[0])} />
+                            <button className="btn primary"><FileUp size={17} /> Import JSON</button>
+                        </form>
+                    </details>
                 </aside>
 
                 <section className="panel admin-control">
                     <div className="section-head">
                         <div>
                             <h2>{selectedExam?.title || 'Pengaturan Ujian'}</h2>
-                            <p className="muted">{selectedExam ? `${selectedExam.course?.name || '-'} | Kelas ${questionClassLabel(selectedExam.class_name)}` : 'Pilih ujian untuk mengatur akses mahasiswa.'}</p>
+                            <p className="muted">{selectedExam ? `${selectedExam.course?.name || '-'} | Kelas ${questionClassLabel(selectedExam.class_name, classLabels)}` : 'Pilih ujian untuk mengatur akses mahasiswa.'}</p>
                         </div>
                         {selectedExam && <span className={`status-pill ${selectedStatus.className}`}>{selectedStatus.label}</span>}
                     </div>
@@ -2745,6 +2816,7 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
                                 </div>
                             </div>
 
+                            {selectedExam.randomize_per_student && <p className="muted compact-note">Acak per mahasiswa: {selectedExam.questions_per_student} soal dari {selectedExam.questions_count} soal kumpulan. Kombinasi disimpan saat mahasiswa mulai.</p>}
                             <div className="settings-grid">
                                 <div className="field">
                                     <label>Mata Kuliah</label>
@@ -2760,7 +2832,7 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
                                     <label>Target Kelas</label>
                                     <select value={settings.class_name} onChange={(event) => setSettings({ ...settings, class_name: event.target.value })}>
                                         <option value="">Umum / semua kelas</option>
-                                        {classes.map((className) => <option key={className} value={className}>{className}</option>)}
+                                        {classes.map((className) => <option key={className} value={className}>{classLabels[className] || className}</option>)}
                                     </select>
                                 </div>
                                 <div className="field">
@@ -2778,9 +2850,13 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
                                 <div className="field" style={{ gridColumn: '1 / -1' }}>
                                     <label className="check-row compact">
                                         <input type="checkbox" checked={settings.weighted_scoring} onChange={(event) => setSettings({ ...settings, weighted_scoring: event.target.checked })} />
-                                        <span>Penilaian berbobot: (ABCD + T/F) 50% &amp; HOTS 50%</span>
+                                        <span>Penilaian berbobot: (Pilihan Ganda + T/F) 50% &amp; HOTS 50%</span>
                                     </label>
                                     <p className="muted compact-note">Aktif: nilai akhir = otomatis 50% + HOTS/Tugas 50% (tiap blok 0–100). Klik "Simpan Masa" untuk menerapkan.</p>
+                                    <label className="check-row compact">
+                                        <input type="checkbox" checked={settings.shuffle_choice_options} onChange={(event) => setSettings({ ...settings, shuffle_choice_options: event.target.checked })} />
+                                        <span>Acak pilihan jawaban A–E untuk peserta yang baru mulai</span>
+                                    </label>
                                 </div>
                             </div>
 
@@ -2800,7 +2876,7 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
                                     <label>Kelas</label>
                                     <select value={resetClass} onChange={(event) => setResetClass(event.target.value)}>
                                         <option value="">Semua kelas</option>
-                                        {classes.map((className) => <option key={className} value={className}>{className}</option>)}
+                                        {classes.map((className) => <option key={className} value={className}>{classLabels[className] || className}</option>)}
                                     </select>
                                 </div>
                                 <button className="btn danger" disabled={!selectedExam || busy === 'reset'} onClick={resetExam}><RotateCcw size={17} /> Reset</button>
@@ -2833,7 +2909,7 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
                             }}>
                                 <option value="__all">Semua kelas</option>
                                 <option value="">Umum</option>
-                                {classes.map((className) => <option key={className} value={className}>{className}</option>)}
+                                {classes.map((className) => <option key={className} value={className}>{classLabels[className] || className}</option>)}
                             </select>
                         </div>
                         <div className="question-type-tabs" aria-label="Filter jenis soal">
@@ -2866,7 +2942,7 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
                                                 : question.question_type === 'file_upload'
                                                     ? 'Berkas PDF'
                                                 : `Kunci ${String(question.correct_option || '-').toUpperCase()}`}
-                                            {' '}| Kelas {questionClassLabel(question.class_name)}
+                                            {' '}| Kelas {questionClassLabel(question.class_name, classLabels)}
                                         </small>
                                     </span>
                                 </button>
@@ -2882,6 +2958,7 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
                         editingQuestion={editingQuestion}
                         selectedExam={selectedExam}
                         classes={classes}
+                        classLabels={classLabels}
                         questionForm={questionForm}
                         setQuestionForm={setQuestionForm}
                         busy={busy}
@@ -2903,7 +2980,7 @@ function AdminImport({ title = 'Admin Console', subtitle = 'Kelola bank soal, ma
                         <div className="delete-summary">
                             <div><span>Ujian</span><strong>{deleteExamPopup.title}</strong></div>
                             <div><span>Mata Kuliah</span><strong>{deleteExamPopup.course?.name || '-'}</strong></div>
-                            <div><span>Kelas</span><strong>{questionClassLabel(deleteExamPopup.class_name)}</strong></div>
+                            <div><span>Kelas</span><strong>{questionClassLabel(deleteExamPopup.class_name, classLabels)}</strong></div>
                             <div><span>Soal</span><strong>{deleteExamPopup.questions_count || 0}</strong></div>
                             <div><span>Attempt</span><strong>{deleteExamPopup.attempts_count || 0}</strong></div>
                         </div>
@@ -2930,6 +3007,7 @@ function QuestionEditorCard({
     editingQuestion,
     selectedExam,
     classes,
+    classLabels,
     questionForm,
     setQuestionForm,
     busy,
@@ -2967,7 +3045,7 @@ function QuestionEditorCard({
                     <label>Target Kelas</label>
                     <select value={questionForm.class_name} onChange={(event) => setQuestionForm({ ...questionForm, class_name: event.target.value, question_type: type })}>
                         <option value="">Umum / semua kelas</option>
-                        {classes.map((className) => <option key={className} value={className}>{className}</option>)}
+                        {classes.map((className) => <option key={className} value={className}>{classLabels[className] || className}</option>)}
                     </select>
                 </div>
                 <div className="field">
@@ -2988,6 +3066,7 @@ function QuestionEditorCard({
                             <option value="b">B</option>
                             <option value="c">C</option>
                             <option value="d">D</option>
+                            <option value="e">E</option>
                         </select>
                     </div>
                 )}
@@ -2997,6 +3076,7 @@ function QuestionEditorCard({
                 <div className="field">
                     <label>URL Gambar</label>
                     <input value={questionForm.image_url} onChange={(event) => setQuestionForm({ ...questionForm, image_url: event.target.value, question_type: type })} placeholder="/hots/web-server-architecture.svg" />
+                    {questionForm.image_url && <QuestionIllustration src={questionForm.image_url} title="Pratinjau ilustrasi HOTS" />}
                 </div>
             )}
 
@@ -3009,10 +3089,10 @@ function QuestionEditorCard({
                 <textarea rows="4" value={questionForm.question_text} onChange={(event) => setQuestionForm({ ...questionForm, question_text: event.target.value, question_type: type })} placeholder={isFileUpload ? 'Contoh: Kumpulkan laporan praktikum minggu 5 dalam format PDF.' : ''} required />
             </div>
 
-            {!isHots && !isFileUpload && questionKeys.map((option) => (
+            {!isHots && !isFileUpload && (isTrueFalse ? questionKeys : multipleChoiceKeys).map((option) => (
                 <div className="field" key={option}>
                     <label>{isTrueFalse ? `Pernyataan ${option.toUpperCase()}` : `Opsi ${option.toUpperCase()}`}</label>
-                    <textarea rows="2" value={questionForm[`option_${option}`]} onChange={(event) => setQuestionForm({ ...questionForm, [`option_${option}`]: event.target.value, question_type: type })} required />
+                    <textarea rows="2" value={questionForm[`option_${option}`]} onChange={(event) => setQuestionForm({ ...questionForm, [`option_${option}`]: event.target.value, question_type: type })} required={isTrueFalse ? option === 'a' : option !== 'e' || questionForm.correct_option === 'e'} />
                     {isTrueFalse && (
                         <label className="check-row compact">
                             <input
